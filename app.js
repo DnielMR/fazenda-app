@@ -2,7 +2,7 @@
 // 1) login Google  2) ler/gravar arquivo numa pasta do Google Drive
 // 3) banco SQLite local no aparelho, com envio e recebimento via Drive.
 (function () {
-  const VERSAO_APP = '0.0.16'; // mudar junto com index.html, config.js e sw.js
+  const VERSAO_APP = '0.0.18'; // mudar junto com index.html, config.js e sw.js
   const cfg = window.APP_CONFIG;
   const $ = (id) => document.getElementById(id);
 
@@ -211,11 +211,21 @@
 
   // ---------- Banco SQLite no aparelho ----------
   let worker = null, seq = 0; const pend = {};
-  function chamar(acao, dados) {
+  // 0.0.17 (A62): NENHUMA tela fala com o banco antes dele abrir. "bancoPronto" resolve quando o worker abriu o banco e recusa,
+  // com mensagem em portugues, se nao abriu (outra aba, erro). So a chamada 'iniciar' passa direto.
+  let bancoAbriu, bancoRecusou;
+  const bancoPronto = new Promise((res, rej) => { bancoAbriu = res; bancoRecusou = rej; });
+  bancoPronto.catch(() => {}); // a recusa chega a quem chamou; aqui so evita erro solto no console
+  function falarComWorker(acao, dados) {
     return new Promise((res, rej) => {
+      if (!worker) { rej(new Error('O banco ainda não abriu.')); return; }
       const id = ++seq; pend[id] = { res, rej };
       worker.postMessage({ id, acao, dados });
     });
+  }
+  function chamar(acao, dados) {
+    if (acao === 'iniciar') return falarComWorker(acao, dados);
+    return bancoPronto.then(() => falarComWorker(acao, dados));
   }
   // Consulta somente leitura: lista as tabelas com a contagem e mostra as primeiras linhas.
   let tabelaAtual = '';
@@ -261,16 +271,18 @@
         const m = e.data, p = pend[m.id]; delete pend[m.id];
         if (p) (m.ok ? p.res(m.dado) : p.rej(new Error(m.erro)));
       };
-      worker.onerror = (e) => falha(e.message || 'erro no worker do banco');
+      worker.onerror = (e) => { bancoRecusou(new Error('O banco não abriu (erro no worker).')); falha(e.message || 'erro no worker do banco'); };
       const info = await chamar('iniciar');
       $('sqlite').textContent = 'SQLite ' + info.versao + ' (guardado no aparelho)';
+      bancoAbriu();
       mostrarTabelas(await chamar('tabelas'));
       log('Banco local aberto.', 'ok');
     } catch (e) {
       $('sqlite').textContent = 'não abriu';
       if (/Access Handle|NoModificationAllowed|locked/i.test(String(e && e.message))) {
+        bancoRecusou(new Error('O banco já está aberto em outra aba ou janela deste app. Feche as outras e recarregue.'));
         falha('O banco já está aberto em outra aba ou janela deste app. Feche as outras (inclusive o app da tela inicial) e recarregue.');
-      } else falha(e);
+      } else { bancoRecusou(new Error('O banco não abriu: ' + ((e && e.message) || e))); falha(e); }
     }
   }
   // Abrir um .db do computador (ex.: gerado do Excel por ferramentas/xlsm_para_sqlite.py)
@@ -497,47 +509,14 @@
   }
   window.appFazenda = { chamar, executarComandos, baixarBackup, baixarCopia, restaurarCopia, enviarCopiasAoDrive }; // tela.js (Tela.gravar), historico.js, testes e fases seguintes
 
-  // ---------- Primeira tela no PADRAO (tela.js, D-059): observacao de uma ficha ----------
+  // ---------- Leitura de tabelas para as telas ----------
   // Modelo para as fases A-E: lista com busca (nomes, nunca IDs) -> formulario -> confirmar -> gravar por comando -> mensagem final.
   async function lerTudo(tabela) {
     const r = await chamar('ler', { tabela, limite: 100000 });
     return r.linhas.map((l) => Object.fromEntries(r.colunas.map((c, i) => [c, l[i]])));
   }
-  async function carregarFichas() {
-    const alvo = $('telaFichas');
-    if (!alvo || !worker) return;
-    let fichas, areas;
-    try { fichas = await lerTudo('aplicacoes'); areas = await lerTudo('aplicacao_areas'); }
-    catch (e) { // banco sem as tabelas = ainda nao abriu/criou/importou; outro erro aparece de verdade (A4 da revisao)
-      alvo.innerHTML = '';
-      const semBanco = /Tabela desconhecida/.test(String(e && e.message));
-      alvo.appendChild(el('p', semBanco ? 'Abra, crie ou importe um banco primeiro.' : 'Não consegui ler as fichas: ' + Tela.erroSimples(e), semBanco ? 'color:var(--mut);margin:0' : 'color:var(--err);margin:0'));
-      return;
-    }
-    const areasDa = {};
-    areas.forEach((a) => { (areasDa[a.id_aplicacao] = areasDa[a.id_aplicacao] || []).push(a.area_nome + (a.parte ? ' (' + a.parte + ')' : '')); });
-    const itens = fichas.sort((a, b) => b.numero - a.numero).map((f) => ({
-      ficha: f, areas: (areasDa[f.id_aplicacao] || []).join(', ') || 'sem área',
-      titulo: 'Ficha ' + Tela.numeroFicha(f.numero) + ' - ' + ((areasDa[f.id_aplicacao] || []).join(', ') || 'sem área'),
-      detalhe: 'Safra ' + f.safra + ' | ' + f.situacao + (f.observacoes ? ' | obs.: ' + String(f.observacoes).slice(0, 60) : '')
-    }));
-    Tela.lista({ alvo, itens, rotuloBusca: 'Buscar ficha por número, área, safra...', vazio: 'Nenhuma ficha neste banco ainda.', aoEscolher: editarObservacao });
-  }
-  function editarObservacao(it) {
-    const f = it.ficha, nome = 'ficha ' + Tela.numeroFicha(f.numero) + ' (' + it.areas + ')';
-    Tela.formulario({
-      alvo: $('telaFichas'), titulo: 'Observação da ' + nome,
-      campos: [{ nome: 'observacoes', rotulo: 'Observações gerais', tipo: 'texto longo', max: 2000, ajuda: 'Na 1ª gravação do dia o app guarda uma cópia de segurança do banco (aba Histórico de mudanças).' }],
-      valores: { observacoes: f.observacoes || '' },
-      gravar: async (v) => {
-        const r = await Tela.gravar([{ tipo: 'ajustar_observacao_ficha', dados: { id_aplicacao: f.id_aplicacao, observacoes: v.observacoes } }]);
-        if (r.resultados[0].repetido) return 'Isto já estava gravado; nada mudou.';
-        log('Gravado: observação da ' + nome + '.', 'ok');
-        return ['Gravado: observação da ' + nome + '.', 'Agora: ' + (v.observacoes ? '"' + v.observacoes + '"' : '(vazio)'), 'Fica registrado na auditoria.'];
-      },
-      aoFechar: () => carregarFichas()
-    });
-  }
+  // Fichas (lista, detalhe, emitir, PDF): tela_fichas.js (Fase B)
+  function carregarFichas() { if (window.TelaFichas) return window.TelaFichas.carregar(); }
   const NOME_TABELA = { areas: 'Área', produtos: 'Produto', sementes: 'Semente', safras: 'Safra', safra_cultivos: 'Parte da safra', grupos: 'Grupo', principios_ativos: 'Princípio ativo', medidas: 'Medida', cultivares: 'Cultivar', codigos: 'Código', aplicacoes: 'Ficha', mov_estoque: 'Movimento de estoque' };
   const el = (tag, txt, css) => { const e = document.createElement(tag); if (txt !== undefined) e.textContent = txt; if (css) e.style.cssText = css; return e; };
 
@@ -700,6 +679,7 @@
   travarUmaAba().then((livre) => {
     if (livre) { iniciarBanco(); return; }
     $('sqlite').textContent = 'não abriu (outra aba)';
+    bancoRecusou(new Error('O app já está aberto em outra aba ou janela. Feche as outras e recarregue.'));
     falha('O app já está aberto em outra aba ou janela (inclusive o app da tela inicial). Use só uma por vez: feche as outras e recarregue esta.');
   });
 })();

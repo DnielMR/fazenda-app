@@ -1235,3 +1235,121 @@ Object.assign(COMANDOS, {
 
 // Para testes e para fases futuras: registrar um tipo novo sem editar este arquivo
 export function registrarComando(tipo, def) { COMANDOS[tipo] = def; }
+
+// ---------- Fase B: emissao de ficha (B) e PDF ----------
+// R3: UMA area por ficha. R6: emitir NAO baixa estoque. R7: tudo que a ficha mostra e copiado (snapshot) e nenhum comando o altera depois.
+// dados {id_area, id_cultivo? (obrigatorio se a safra tem varias partes), hectares, data_emissao, data_prevista?, alvo?, responsavel_tecnico?, observacoes?,
+//        itens:[{id_produto, dose, unidade_dose}]}.  Numero = MAX+1; saidas 0001-S01, 0001-S02... na ordem dos itens (R9, D-075).
+const dataOk = (t) => typeof t === 'string' && /^\d{4}-\d{2}-\d{2}/.test(t) && !Number.isNaN(Date.parse(t.slice(0, 10)));
+const numeroFicha4 = (n) => String(n).padStart(4, '0');
+const virg = (n) => String(n).replace('.', ',');
+// Confere a ficha e calcula tudo. Devolve {erros, area, safra, parte, cultivar, itens:[{produto, grupo, dose, unidade_dose, quantidade, unidade}]}.
+function conferirFicha(d, ler) {
+  const erros = [];
+  if (Array.isArray(d.id_area)) return { erros: ['Uma ficha vale para uma área só (R3). Emita uma ficha por área.'] };
+  const area = texto(d.id_area) ? ler('areas', { id_area: d.id_area })[0] : null;
+  if (!area) return { erros: ['área não encontrada'] };
+  erros.push(...conferirAreaParaOperacao(area));
+  const safra = ler('safras', { id_area: area.id_area }).find((s) => s.situacao === 'Aberta');
+  if (!safra) return { erros: erros.concat(['A área "' + area.nome + '" não tem safra aberta: abra a safra antes de emitir a ficha.']) };
+  const partes = ler('safra_cultivos', { id_safra: safra.id_safra }).sort((a, b) => a.ordem - b.ordem);
+  let parte = null;
+  if (texto(d.id_cultivo)) {
+    parte = partes.find((p) => p.id_cultivo === d.id_cultivo);
+    if (!parte) erros.push('A parte escolhida não é da safra aberta da área "' + area.nome + '".');
+  } else if (partes.length === 1) parte = partes[0];
+  else erros.push('A área "' + area.nome + '" tem ' + partes.length + ' partes na safra ' + safra.safra + ': escolha a parte da ficha.');
+  const limite = parte ? parte.hectares : area.hectares;
+  if (!numOk(d.hectares) || !(d.hectares > 0)) erros.push('Informe os hectares a aplicar (maior que zero).');
+  else if (d.hectares > limite + 1e-9) erros.push('Hectares a aplicar (' + virg(d.hectares) + ') passam do que a ' + (parte && partes.length > 1 ? 'parte tem' : 'área tem') + ' (' + virg(limite) + ' ha).');
+  if (!dataOk(d.data_emissao)) erros.push('Data de emissão inválida (use AAAA-MM-DD).');
+  if (d.data_prevista !== undefined && d.data_prevista !== null && d.data_prevista !== '' && !dataOk(d.data_prevista)) erros.push('Data prevista inválida (use AAAA-MM-DD).');
+  for (const k of ['alvo', 'responsavel_tecnico', 'observacoes']) if (d[k] !== undefined && d[k] !== null && (typeof d[k] !== 'string' || d[k].length > 500)) erros.push(k.replace(/_/g, ' ') + ': texto de até 500 letras');
+  const itens = [];
+  if (!Array.isArray(d.itens) || !d.itens.length) erros.push('Escolha pelo menos um produto.');
+  else if (d.itens.length > 30) erros.push('Produtos demais na ficha (no máximo 30).');
+  else {
+    const medidas = ler('medidas', {}), vistos = new Set();
+    d.itens.forEach((it, i) => {
+      const q = 'Produto ' + (i + 1) + ': ';
+      const produto = it && texto(it.id_produto) ? ler('produtos', { id_produto: it.id_produto })[0] : null;
+      if (!produto) { erros.push(q + 'produto não encontrado'); return; }
+      const nome = produto.nome;
+      if (vistos.has(produto.id_produto)) { erros.push('Produto repetido na ficha: "' + nome + '". Junte as doses num produto só.'); return; }
+      vistos.add(produto.id_produto);
+      const pe = conferirProdutoParaOperacao(produto); if (pe.length) { erros.push(...pe); return; }
+      if (!numOk(it.dose) || !(it.dose > 0)) { erros.push('"' + nome + '": informe a dose (maior que zero).'); return; }
+      if (!texto(it.unidade_dose)) { erros.push('"' + nome + '": informe a unidade da dose.'); return; }
+      if (!numOk(d.hectares) || !(d.hectares > 0)) return;
+      const sem = ler('sementes', { id_produto: produto.id_produto })[0];
+      const medida = acharMedida(medidas, it.unidade_dose);
+      try {
+        const quantidade = doseParaBase(it.dose, it.unidade_dose, d.hectares, produto.unidade_base, { medidas, pms: sem ? sem.pms : null });
+        if (!(quantidade > 0)) throw new Error('a quantidade deu zero');
+        itens.push({ produto, grupo: textosDoProduto(produto.id_produto, ler).grupo || produto.grupo || null, dose: it.dose, unidade_dose: medida ? medida.sigla : it.unidade_dose, quantidade, unidade: produto.unidade_base });
+      } catch (x) {
+        const m = String(x.message);
+        erros.push('"' + nome + '": ' + (/não converte/.test(m) ? 'dose incompatível com o produto (' + m + ')' : m));
+      }
+    });
+  }
+  return { erros, area, safra, parte, cultivar: parte ? parte.cultivar : safra.cultivar, itens };
+}
+// Aviso (nao bloqueia, R6): produtos cuja quantidade passa do saldo atual. Usado na conferencia da tela. itens: [{nome, quantidade, unidade, saldo}]
+export function avisoEstoqueFicha(itens) {
+  return (itens || []).filter((i) => numOk(i.saldo) && i.quantidade > i.saldo + 1e-9).map((i) => 'Estoque insuficiente de "' + i.nome + '": a ficha pede ' + virg(i.quantidade) + ' ' + i.unidade + ' e há ' + virg(i.saldo) + ' ' + i.unidade + '. A ficha pode ser emitida; o estoque só cai na execução.');
+}
+// Ficha de plantio: a parte da safra (semente + dose) vira os dados do emitir_ficha. Lanca erro em portugues se faltar semente ou dose.
+export function dadosFichaPlantio({ parte, id_area }) {
+  if (!parte || !parte.id_produto) throw new Error('A parte "' + ((parte && parte.cultivar) || '?') + '" não tem semente escolhida: edite a safra antes.');
+  if (!numOk(parte.dose) || !(parte.dose > 0) || !parte.unidade_dose) throw new Error('A parte "' + parte.cultivar + '" não tem dose de semente: edite a safra antes.');
+  return { id_area, id_cultivo: parte.id_cultivo, hectares: parte.hectares, itens: [{ id_produto: parte.id_produto, dose: parte.dose, unidade_dose: parte.unidade_dose }] };
+}
+// Conferencia para a tela (so leitura): devolve {erros, itens:[{nome, grupo, dose, unidade_dose, quantidade, unidade}]}
+export function conferirFichaParaTela(d, ler) {
+  const c = conferirFicha(d, ler);
+  return { erros: c.erros, safra: c.safra ? c.safra.safra : null, cultivar: c.cultivar || null, itens: c.itens.map((i) => ({ id_produto: i.produto.id_produto, nome: i.produto.nome, grupo: i.grupo, dose: i.dose, unidade_dose: i.unidade_dose, quantidade: i.quantidade, unidade: i.unidade })) };
+}
+
+registrarComando('emitir_ficha', {
+  entidade: 'Aplicacao',
+  validar(d, ler) { return conferirFicha(d, ler).erros; },
+  planejar(d, ler, ctx) {
+    const c = conferirFicha(d, ler);
+    const numero = ler('aplicacoes', {}).reduce((m, a) => Math.max(m, a.numero), 0) + 1;
+    const id = novoId('APL'), cod = numeroFicha4(numero);
+    const ops = [{ op: 'inserir', tabela: 'aplicacoes', valores: {
+      id_aplicacao: id, numero, fazenda: c.area.fazenda, produtor: null, safra: c.safra.safra, data_emissao: d.data_emissao.slice(0, 10), data_prevista: texto(d.data_prevista) ? d.data_prevista.slice(0, 10) : null,
+      data_efetiva: null, cultivar: c.cultivar, estagio_cultura: null, alvo: texto(d.alvo) || null, responsavel_tecnico: texto(d.responsavel_tecnico) || null, observacoes: texto(d.observacoes) || null,
+      situacao: 'Recomendada', area_total_ha: d.hectares, caminho_pdf: null, pdf_em: null, pdf_versao: null, criado_por: ctx.usuario, criado_em: ctx.agora, atualizado_em: ctx.agora, email_envio: null, status_envio: null } },
+    { op: 'inserir', tabela: 'aplicacao_areas', valores: { id_aplicacao_area: novoId('APA'), id_aplicacao: id, id_area: c.area.id_area, fazenda: c.area.fazenda, area_nome: c.area.nome, safra: c.safra.safra,
+      cultivar: c.cultivar, id_cultivo: c.parte ? c.parte.id_cultivo : null, parte: c.parte ? 'Parte ' + c.parte.ordem : null, hectares: d.hectares, ordem: 1, observacoes: null } }];
+    c.itens.forEach((it, i) => {
+      const idItem = novoId('ITM');
+      ops.push({ op: 'inserir', tabela: 'aplicacao_itens', valores: { id_item: idItem, id_aplicacao: id, id_produto: it.produto.id_produto, produto_nome: it.produto.nome, grupo: it.grupo, dose: it.dose, unidade_dose: it.unidade_dose,
+        area_ref_ha: d.hectares, quantidade: it.quantidade, unidade_quantidade: it.unidade, alvo_especifico: null, observacoes: null, conferencia: null, quantidade_efetiva: null, status_item: null, escopo_area: null } });
+      ops.push({ op: 'inserir', tabela: 'aplicacao_saidas', valores: { id_saida: novoId('SAI'), id_aplicacao: id, numero, codigo: cod + '-S' + String(i + 1).padStart(2, '0'), id_item: idItem, id_area: c.area.id_area, fazenda: c.area.fazenda,
+        area_nome: c.area.nome, id_produto: it.produto.id_produto, produto_nome: it.produto.nome, grupo: it.grupo, dose: it.dose, unidade_dose: it.unidade_dose, hectares: d.hectares, quantidade: it.quantidade,
+        unidade_quantidade: it.unidade, ordem: i + 1, observacoes: null, situacao: 'Recomendada', criado_em: ctx.agora } });
+    });
+    return { operacoes: ops, idRegistro: id, antes: null, depois: 'Ficha ' + cod + ' / ' + c.area.nome + ' / ' + virg(d.hectares) + ' ha / safra ' + c.safra.safra + ' / ' + c.itens.map((i) => i.produto.nome + ' ' + virg(i.dose) + ' ' + i.unidade_dose + ' = ' + virg(i.quantidade) + ' ' + i.unidade).join('; '),
+      motivo: 'Emissão de ficha (estoque não muda)' };
+  }
+});
+
+// Guarda onde o PDF foi salvo. Cada chamada e uma nova versao do PDF (1, 2, ...); o numero e a ficha nao mudam (reimpressao).
+registrarComando('registrar_pdf_ficha', {
+  entidade: 'Aplicacao',
+  validar(d, ler) {
+    const e = [];
+    if (!texto(d.id_aplicacao) || !ler('aplicacoes', { id_aplicacao: d.id_aplicacao }).length) e.push('ficha não encontrada');
+    if (!texto(d.caminho_pdf) || d.caminho_pdf.length > 300) e.push('informe onde o PDF foi salvo (até 300 letras)');
+    if (!dataOk(d.pdf_em)) e.push('data do PDF inválida');
+    return e;
+  },
+  planejar(d, ler, ctx) {
+    const f = ler('aplicacoes', { id_aplicacao: d.id_aplicacao })[0], v = (f.pdf_versao || 0) + 1;
+    return { operacoes: [{ op: 'atualizar', tabela: 'aplicacoes', chave: { id_aplicacao: f.id_aplicacao }, set: { caminho_pdf: texto(d.caminho_pdf), pdf_em: d.pdf_em, pdf_versao: v, atualizado_em: ctx.agora } }],
+      idRegistro: f.id_aplicacao, antes: 'PDF versão ' + (f.pdf_versao || 'nenhuma'), depois: 'PDF versão ' + v + ' em ' + texto(d.caminho_pdf), motivo: 'PDF da ficha ' + numeroFicha4(f.numero) };
+  }
+});
