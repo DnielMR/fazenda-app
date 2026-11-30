@@ -1240,7 +1240,13 @@ export function registrarComando(tipo, def) { COMANDOS[tipo] = def; }
 // R3: UMA area por ficha. R6: emitir NAO baixa estoque. R7: tudo que a ficha mostra e copiado (snapshot) e nenhum comando o altera depois.
 // dados {id_area, id_cultivo? (obrigatorio se a safra tem varias partes), hectares, data_emissao, data_prevista?, alvo?, responsavel_tecnico?, observacoes?,
 //        itens:[{id_produto, dose, unidade_dose}]}.  Numero = MAX+1; saidas 0001-S01, 0001-S02... na ordem dos itens (R9, D-075).
-const dataOk = (t) => typeof t === 'string' && /^\d{4}-\d{2}-\d{2}/.test(t) && !Number.isNaN(Date.parse(t.slice(0, 10)));
+// Data AAAA-MM-DD que existe no calendario (revisao 0.0.19 achado 1: 2026-02-31 nao passa; Date.parse rolava para 3 de marco)
+export function dataOk(t) {
+  const m = typeof t === 'string' ? t.match(/^(\d{4})-(\d{2})-(\d{2})/) : null;
+  if (!m) return false;
+  const a = Number(m[1]), me = Number(m[2]), di = Number(m[3]), d = new Date(Date.UTC(a, me - 1, di));
+  return a >= 1900 && a <= 2200 && d.getUTCFullYear() === a && d.getUTCMonth() === me - 1 && d.getUTCDate() === di;
+}
 const numeroFicha4 = (n) => String(n).padStart(4, '0');
 const virg = (n) => String(n).replace('.', ',');
 // Confere a ficha e calcula tudo. Devolve {erros, area, safra, parte, cultivar, itens:[{produto, grupo, dose, unidade_dose, quantidade, unidade}]}.
@@ -1353,3 +1359,534 @@ registrarComando('registrar_pdf_ficha', {
       idRegistro: f.id_aplicacao, antes: 'PDF versão ' + (f.pdf_versao || 'nenhuma'), depois: 'PDF versão ' + v + ' em ' + texto(d.caminho_pdf), motivo: 'PDF da ficha ' + numeroFicha4(f.numero) };
   }
 });
+
+// ---------- Fase C (C1 + C2): execucao da ficha e estoque (D-076) ----------
+// Estoque so cai na execucao confirmada (R6): 1 movimento "Saida por aplicacao" Confirmada por linha de execucao (1-1).
+// Saldo = saldo_inicial + soma de quantidade_assinada dos movimentos Confirmada (nunca digitado); produtos.saldo_atual acompanha
+// na mesma transacao. Saldo negativo so COM MOTIVO (D-055: autoriza_negativo + motivo_autorizacao, vai para a auditoria).
+// Estorno = movimento inverso com motivo, 1 por movimento; nada se apaga. Movimento de tratamento so por "Estornar tratamento" (C3).
+export const TIPOS_LANCAMENTO = ['Entrada', 'Ajuste positivo', 'Ajuste negativo'];
+// Saldo de um produto pela formula da conferencia contra a planilha (so movimentos Confirmada).
+export function saldoDoProduto(idProduto, ler) {
+  const p = ler('produtos', { id_produto: idProduto })[0];
+  if (!p) return null;
+  return redondo(Number(p.saldo_inicial) + ler('mov_estoque', { id_produto: idProduto, situacao: 'Confirmada' }).reduce((s, m) => s + (Number(m.quantidade_assinada) || 0), 0));
+}
+// Para a tela do Galpao: saldo de todos os produtos de uma vez (produtos e movimentos ja lidos). Map id_produto -> saldo.
+export function calcularSaldos(produtos, movimentos) {
+  const soma = new Map();
+  for (const m of movimentos || []) if (m.situacao === 'Confirmada') soma.set(m.id_produto, (soma.get(m.id_produto) || 0) + (Number(m.quantidade_assinada) || 0));
+  return new Map((produtos || []).map((p) => [p.id_produto, redondo(Number(p.saldo_inicial) + (soma.get(p.id_produto) || 0))]));
+}
+// Abaixo do minimo (destaque no Galpao): so quando o produto tem estoque minimo informado.
+export const abaixoDoMinimo = (saldo, minimo) => minimo !== null && minimo !== undefined && Number(minimo) > 0 && Number(saldo) < Number(minimo) - 1e-9;
+// Codigo da saida digitado do jeito que vier ("1-s1", "0001 S01", "0001-S01") -> "0001-S01"; null se nao der.
+export function normalizarCodigoSaida(t) {
+  const m = String(t === null || t === undefined ? '' : t).trim().match(/^(\d{1,6})\s*-?\s*[sS]\s*(\d{1,3})$/);
+  return m ? numeroFicha4(Number(m[1])) + '-S' + String(Number(m[2])).padStart(2, '0') : null;
+}
+// D-055: confere o saldo de cada produto depois das mudancas (delta por produto). Devolve {erros, negativos:Set}.
+function conferirNegativo(deltas, d, ler, acao) {
+  const erros = [], negativos = new Set();
+  for (const [id, delta] of deltas) {
+    if (!(delta < 0)) continue;
+    const saldo = saldoDoProduto(id, ler), depois = redondo(saldo + delta);
+    if (depois < -1e-9) {
+      negativos.add(id);
+      const p = ler('produtos', { id_produto: id })[0];
+      if (d.autoriza_negativo !== true) erros.push('Estoque insuficiente de "' + p.nome + '": há ' + virg(saldo) + ' ' + p.unidade_base + ' e ' + acao + ' ' + virg(-delta) + ' ' + p.unidade_base + ' (o saldo ficaria ' + virg(depois) + '). Nada foi gravado. Para gravar mesmo assim, marque "estoque negativo" e escreva o motivo.');
+    }
+  }
+  if (negativos.size && d.autoriza_negativo === true && !texto(d.motivo_autorizacao)) erros.push('Escreva o motivo para deixar o estoque negativo (fica registrado na auditoria).');
+  else if (negativos.size && d.autoriza_negativo === true && d.motivo_autorizacao.length > 500) erros.push('Motivo do estoque negativo: até 500 letras.');
+  return { erros, negativos };
+}
+// Operacoes que poem produtos.saldo_atual igual a formula depois das mudancas (mesma transacao).
+function opsSaldoAtual(deltas, ler, agora) {
+  return [...deltas.keys()].map((id) => ({ op: 'atualizar', tabela: 'produtos', chave: { id_produto: id }, set: { saldo_atual: redondo(saldoDoProduto(id, ler) + deltas.get(id)), atualizado_em: agora } }));
+}
+const somarDelta = (deltas, id, q) => deltas.set(id, redondo((deltas.get(id) || 0) + q));
+const negativoTexto = (d) => (d.autoriza_negativo === true && texto(d.motivo_autorizacao) ? texto(d.motivo_autorizacao) : null);
+
+// Hectares ja tratados de uma saida (execucoes Confirmada da mesma ficha, item e area)
+const execucoesDaSaida = (s, ler) => ler('execucao_itens', { id_aplicacao: s.id_aplicacao, id_item: s.id_item, id_area: s.id_area, situacao: 'Confirmada' });
+const haTratados = (s, ler) => redondo(execucoesDaSaida(s, ler).reduce((t, e) => t + Number(e.hectares_tratados), 0));
+
+// Confere a execucao e calcula tudo (so leitura). dados {data_efetiva, responsavel, linhas:[{id_saida | codigo, hectares_tratados, quantidade_efetiva, unidade?}],
+// autoriza_negativo?, motivo_autorizacao?}. Devolve {erros, linhas:[{saida, ficha, produto, ha, antes, recomendada, efetiva, informado}], deltas, negativos}.
+function conferirExecucao(d, ler) {
+  const erros = [], linhas = [], deltas = new Map();
+  if (!dataOk(d.data_efetiva)) erros.push('Data da aplicação inválida (use AAAA-MM-DD).');
+  if (!texto(d.responsavel)) erros.push('Informe o responsável pela aplicação.');
+  else if (d.responsavel.length > 200) erros.push('Responsável: até 200 letras.');
+  if (!Array.isArray(d.linhas) || !d.linhas.length) return { erros: erros.concat(['Escolha pelo menos uma saída da ficha para executar.']), linhas, deltas, negativos: new Set() };
+  if (d.linhas.length > 60) return { erros: erros.concat(['Linhas demais numa execução (no máximo 60).']), linhas, deltas, negativos: new Set() };
+  const medidas = ler('medidas', {}), vistas = new Set();
+  d.linhas.forEach((l, i) => {
+    let s = null;
+    if (l && texto(l.id_saida)) s = ler('aplicacao_saidas', { id_saida: l.id_saida })[0];
+    else if (l && texto(l.codigo)) { const c = normalizarCodigoSaida(l.codigo); s = c ? ler('aplicacao_saidas', { codigo: c })[0] : null; }
+    const q = 'Linha ' + (i + 1) + ': ';
+    if (!s) { erros.push(q + 'saída não encontrada' + (l && texto(l.codigo) ? ' (' + l.codigo + ')' : '') + '. Confira o código, ex.: 0001-S01.'); return; }
+    const nome = s.codigo + ' (' + s.produto_nome + ')';
+    if (vistas.has(s.id_saida)) { erros.push('A saída ' + s.codigo + ' aparece duas vezes: junte numa linha só.'); return; }
+    vistas.add(s.id_saida);
+    const ficha = ler('aplicacoes', { id_aplicacao: s.id_aplicacao })[0];
+    if (!ficha) { erros.push(nome + ': a ficha desta saída não existe.'); return; }
+    if (ficha.situacao === 'Cancelada' || s.situacao === 'Cancelada') { erros.push(nome + ': a ficha ' + numeroFicha4(ficha.numero) + ' está cancelada e não pode ser executada (808).'); return; }
+    // a saida pertence a ficha, a area e ao produto (810-812)
+    const item = ler('aplicacao_itens', { id_item: s.id_item })[0];
+    if (!item || item.id_aplicacao !== s.id_aplicacao || item.id_produto !== s.id_produto) { erros.push(nome + ': o produto da saída não confere com a ficha (811).'); return; }
+    if (!ler('aplicacao_areas', { id_aplicacao: s.id_aplicacao, id_area: s.id_area }).length) { erros.push(nome + ': a área da saída não confere com a ficha (810).'); return; }
+    const produto = ler('produtos', { id_produto: s.id_produto })[0];
+    if (!produto) { erros.push(nome + ': produto não encontrado (812).'); return; }
+    const antes = haTratados(s, ler), resta = redondo(s.hectares - antes);
+    if (resta <= 1e-9) { erros.push(nome + ': já foi executada (' + virg(antes) + ' de ' + virg(s.hectares) + ' ha). Nada baixa de novo (801).'); return; }
+    if (!numOk(l.hectares_tratados) || !(l.hectares_tratados > 0)) { erros.push(nome + ': informe os hectares tratados (maior que zero).'); return; }
+    if (l.hectares_tratados > resta + 1e-9) { erros.push(nome + ': hectares tratados (' + virg(l.hectares_tratados) + ') passam do que falta (' + virg(resta) + ' de ' + virg(s.hectares) + ' ha).'); return; }
+    if (!numOk(l.quantidade_efetiva) || !(l.quantidade_efetiva > 0)) { erros.push(nome + ': informe a quantidade real usada (maior que zero).'); return; }
+    const sem = ler('sementes', { id_produto: produto.id_produto })[0];
+    const unidade = texto(l.unidade) || s.unidade_quantidade;
+    let efetiva;
+    try { efetiva = unidade === produto.unidade_base ? l.quantidade_efetiva : quantidadeParaBase(l.quantidade_efetiva, unidade, produto.unidade_base, { medidas, pms: sem ? sem.pms : null }); }
+    catch (x) { erros.push(nome + ': ' + x.message); return; }
+    if (!(efetiva > 0)) { erros.push(nome + ': a quantidade real deu zero na unidade do produto.'); return; }
+    // achado 5 (0.0.19): a recomendada vai para o banco na unidade base do produto (a saida pode ter vindo em outra unidade)
+    let qtdSaida = Number(s.quantidade);
+    if (s.unidade_quantidade && s.unidade_quantidade !== produto.unidade_base) {
+      try { qtdSaida = quantidadeParaBase(qtdSaida, s.unidade_quantidade, produto.unidade_base, { medidas, pms: sem ? sem.pms : null }); }
+      catch (x) { erros.push(nome + ': quantidade recomendada da ficha em "' + s.unidade_quantidade + '" não converte para "' + produto.unidade_base + '" (' + x.message + ')'); return; }
+    }
+    const recomendada = redondo(qtdSaida * l.hectares_tratados / s.hectares);
+    const m = acharMedida(medidas, unidade);
+    linhas.push({ saida: s, ficha, produto, ha: l.hectares_tratados, antes, recomendada, efetiva, informado: unidade === produto.unidade_base ? null : virg(l.quantidade_efetiva) + ' ' + (m ? m.sigla : unidade) });
+    somarDelta(deltas, produto.id_produto, -efetiva);
+  });
+  if (erros.length) return { erros, linhas, deltas, negativos: new Set() };
+  const n = conferirNegativo(deltas, d, ler, 'a execução baixa');
+  return { erros: n.erros, linhas, deltas, negativos: n.negativos };
+}
+// Para a tela (so leitura): erros, se falta saldo (precisa de motivo) e o que vai baixar.
+export function conferirExecucaoParaTela(d, ler) {
+  const c = conferirExecucao(Object.assign({}, d, { autoriza_negativo: d.autoriza_negativo === true }), ler);
+  const faltaSaldo = [...c.negativos].map((id) => { const p = ler('produtos', { id_produto: id })[0]; return { nome: p.nome, unidade: p.unidade_base, saldo: saldoDoProduto(id, ler), baixa: -c.deltas.get(id) }; });
+  return { erros: c.erros, faltaSaldo, linhas: c.linhas.map((l) => ({ codigo: l.saida.codigo, produto: l.produto.nome, unidade: l.produto.unidade_base, ha: l.ha, haAntes: l.antes, haPrevistos: l.saida.hectares,
+    recomendada: l.recomendada, efetiva: l.efetiva, informado: l.informado, situacao: l.antes + l.ha >= l.saida.hectares - 1e-9 ? 'Executada' : 'Parcialmente executada' })) };
+}
+
+registrarComando('confirmar_execucao', {
+  entidade: 'Execucao',
+  validar(d, ler) { return conferirExecucao(d, ler).erros; },
+  planejar(d, ler, ctx) {
+    const c = conferirExecucao(d, ler), ops = [], idEtapa = novoId('ETA'), data = d.data_efetiva.slice(0, 10), resp = texto(d.responsavel), autor = negativoTexto(d);
+    const tratadosNovos = new Map(); // id_saida -> hectares desta execucao
+    const hist = []; // resumo para a auditoria
+    const grupos = new Map(); // ficha|area|produto -> {l, idExe, novas}
+    for (const l of c.linhas) {
+      const s = l.saida, idExe = novoId('EXE'), idMov = novoId('MOV'), num = numeroFicha4(s.numero);
+      const neg = c.negativos.has(l.produto.id_produto) && autor;
+      ops.push({ op: 'inserir', tabela: 'mov_estoque', valores: { id_movimentacao: idMov, data, id_produto: l.produto.id_produto, produto_nome: l.produto.nome, quantidade: l.efetiva, unidade_base: l.produto.unidade_base,
+        tipo: 'Saida por aplicacao', documento: 'Aplicacao ' + num + ' ' + s.codigo, id_aplicacao: s.id_aplicacao, id_area: s.id_area, id_execucao: idExe, id_movimentacao_revertida: null, id_tratamento: null,
+        responsavel: resp, observacoes: l.informado ? 'Informado: ' + l.informado : null, quantidade_assinada: -l.efetiva, situacao: 'Confirmada', autoriza_negativo: neg ? 'Sim' : null, motivo_autorizacao: neg ? autor : null, criado_em: ctx.agora } });
+      ops.push({ op: 'inserir', tabela: 'execucao_itens', valores: { id_execucao: idExe, id_etapa: idEtapa, id_aplicacao: s.id_aplicacao, numero: s.numero, id_area: s.id_area, area_nome: s.area_nome, id_item: s.id_item,
+        id_produto: s.id_produto, produto_nome: s.produto_nome, dose: s.dose, unidade_dose: s.unidade_dose, hectares_previstos: s.hectares, hectares_tratados: l.ha, quantidade_recomendada: l.recomendada,
+        quantidade_efetiva: l.efetiva, unidade_quantidade: l.produto.unidade_base, data_efetiva: data, responsavel: resp, conferencia: null, observacoes: l.informado ? 'Informado: ' + l.informado : null,
+        situacao: 'Confirmada', id_movimentacao: idMov, confirmado_em: ctx.agora } });
+      tratadosNovos.set(s.id_saida, l.ha);
+      const total = redondo(l.antes + l.ha), sit = total >= s.hectares - 1e-9 ? 'Executada' : 'Parcialmente executada';
+      // historico: junta por ficha x area x produto (achado 4 da 0.0.19: 2 saidas do mesmo produto na mesma execucao = 1 linha)
+      const k = s.id_aplicacao + '|' + s.id_area + '|' + s.id_produto;
+      if (!grupos.has(k)) grupos.set(k, { l, idExe, novas: [] });
+      grupos.get(k).novas.push(l);
+      if (s.situacao !== sit) ops.push({ op: 'atualizar', tabela: 'aplicacao_saidas', chave: { id_saida: s.id_saida }, set: { situacao: sit } });
+      hist.push(s.codigo + ' ' + s.produto_nome + ': ' + virg(l.ha) + ' ha, recomendado ' + virg(l.recomendada) + ', real ' + virg(l.efetiva) + ' ' + l.produto.unidade_base + ' (' + sit + ')');
+    }
+    // historico consolidado (1 linha por ficha x area x produto): soma das etapas de todas as saidas do grupo, recriavel da execucao
+    for (const g of grupos.values()) {
+      const s = g.l.saida, l = g.l;
+      const ex = ler('execucao_itens', { id_aplicacao: s.id_aplicacao, id_area: s.id_area, id_produto: s.id_produto, situacao: 'Confirmada' });
+      const recTot = redondo(ex.reduce((t, e) => t + Number(e.quantidade_recomendada), 0) + g.novas.reduce((t, x) => t + x.recomendada, 0));
+      const efTot = redondo(ex.reduce((t, e) => t + Number(e.quantidade_efetiva), 0) + g.novas.reduce((t, x) => t + x.efetiva, 0));
+      const sds = ler('aplicacao_saidas', { id_aplicacao: s.id_aplicacao, id_area: s.id_area, id_produto: s.id_produto }).filter((x) => x.situacao !== 'Cancelada');
+      const feitos = sds.map((x) => redondo(haTratados(x, ler) + (tratadosNovos.get(x.id_saida) || 0)));
+      const total = Math.max(...feitos), previstos = Math.max(...sds.map((x) => Number(x.hectares)));
+      const sit = sds.every((x, i) => feitos[i] >= x.hectares - 1e-9) ? 'Executada' : 'Parcialmente executada';
+      const h = ler('historico_aplicacoes', { id_aplicacao: s.id_aplicacao, id_area: s.id_area, id_produto: s.id_produto })[0];
+      if (h) ops.push({ op: 'atualizar', tabela: 'historico_aplicacoes', chave: { id_historico: h.id_historico }, set: { hectares_tratados: total, quantidade_recomendada: recTot, quantidade_efetiva: efTot, data_efetiva: data, mes: data.slice(0, 7), responsavel: resp, situacao: sit } });
+      else {
+        const ap = ler('aplicacao_areas', { id_aplicacao: s.id_aplicacao, id_area: s.id_area })[0];
+        ops.push({ op: 'inserir', tabela: 'historico_aplicacoes', valores: { id_historico: novoId('HIS'), id_aplicacao: s.id_aplicacao, numero: s.numero, fazenda: l.ficha.fazenda, safra: l.ficha.safra, cultivar: ap.cultivar || l.ficha.cultivar,
+          id_area: s.id_area, area_nome: s.area_nome, id_cultivo: ap.id_cultivo || null, parte: ap.parte || null, hectares_previstos: previstos, hectares_tratados: total, id_produto: s.id_produto, produto_nome: s.produto_nome,
+          tipo_produto: l.produto.tipo, grupo: s.grupo || null, dose: s.dose, unidade_dose: s.unidade_dose, quantidade_recomendada: recTot, quantidade_efetiva: efTot, unidade_quantidade: l.produto.unidade_base,
+          data_recomendacao: l.ficha.data_emissao, data_efetiva: data, mes: data.slice(0, 7), alvo: l.ficha.alvo || null, observacoes: null, conferencia: null, responsavel: resp, situacao: sit, id_execucao_origem: g.idExe } });
+      }
+    }
+    // situacao da ficha pela soma de hectares de todas as saidas
+    for (const idAp of new Set(c.linhas.map((l) => l.saida.id_aplicacao))) {
+      const f = ler('aplicacoes', { id_aplicacao: idAp })[0];
+      const sds = ler('aplicacao_saidas', { id_aplicacao: idAp }).filter((s) => s.situacao !== 'Cancelada');
+      const feito = sds.map((s) => redondo(haTratados(s, ler) + (tratadosNovos.get(s.id_saida) || 0)));
+      const sit = sds.every((s, i) => feito[i] >= s.hectares - 1e-9) ? 'Executada' : 'Parcialmente executada';
+      ops.push({ op: 'atualizar', tabela: 'aplicacoes', chave: { id_aplicacao: idAp }, set: { situacao: sit, data_efetiva: data, atualizado_em: ctx.agora } });
+    }
+    ops.push(...opsSaldoAtual(c.deltas, ler, ctx.agora));
+    return { operacoes: ops, idRegistro: idEtapa, antes: null, depois: 'Execução em ' + data + ' por ' + resp + ': ' + hist.join('; '),
+      motivo: 'Execução de ficha (baixa de estoque)' + (c.negativos.size && autor ? '; estoque negativo autorizado: ' + autor : '') };
+  }
+});
+
+// Entrada ou ajuste de estoque. dados {id_produto, quantidade, unidade, tipo ('Entrada'|'Ajuste positivo'|'Ajuste negativo'), data, responsavel,
+// documento?, motivo? (obrigatorio no ajuste), autoriza_negativo?, motivo_autorizacao?}. A quantidade vira a unidade base do produto (2 gl 20 L = 40 L).
+function conferirLancamento(d, ler) {
+  const erros = [];
+  const tipo = texto(d.tipo) || 'Entrada';
+  if (!TIPOS_LANCAMENTO.includes(tipo)) erros.push('Tipo de lançamento inválido: use Entrada, Ajuste positivo ou Ajuste negativo.');
+  const produto = texto(d.id_produto) ? ler('produtos', { id_produto: d.id_produto })[0] : null;
+  if (!produto) return { erros: erros.concat(['Escolha o produto.']) };
+  erros.push(...conferirProdutoParaOperacao(produto));
+  if (!dataOk(d.data)) erros.push('Data inválida (use AAAA-MM-DD).');
+  if (!texto(d.responsavel)) erros.push('Informe o responsável.');
+  if (d.documento !== undefined && d.documento !== null && (typeof d.documento !== 'string' || d.documento.length > 200)) erros.push('Documento: texto de até 200 letras.');
+  if (tipo !== 'Entrada' && !texto(d.motivo)) erros.push('Ajuste precisa de motivo (ex.: contagem do galpão).');
+  if (typeof d.motivo === 'string' && d.motivo.length > 500) erros.push('Motivo: até 500 letras.');
+  if (!numOk(d.quantidade) || !(d.quantidade > 0)) return { erros: erros.concat(['Informe a quantidade (maior que zero).']), produto };
+  const medidas = ler('medidas', {}), sem = ler('sementes', { id_produto: produto.id_produto })[0];
+  const unidade = texto(d.unidade) || produto.unidade_base;
+  let base;
+  try { base = unidade === produto.unidade_base ? d.quantidade : quantidadeParaBase(d.quantidade, unidade, produto.unidade_base, { medidas, pms: sem ? sem.pms : null }); }
+  catch (x) { return { erros: erros.concat([x.message]), produto }; }
+  if (!(base > 0)) erros.push('A quantidade deu zero na unidade do produto.');
+  if (erros.length) return { erros, produto };
+  const m = acharMedida(medidas, unidade), sinal = tipo === 'Ajuste negativo' ? -1 : 1;
+  const deltas = new Map([[produto.id_produto, sinal * base]]);
+  const n = conferirNegativo(deltas, d, ler, 'o ajuste tira');
+  return { erros: n.erros, produto, tipo, base, sinal, deltas, negativos: n.negativos, informado: unidade === produto.unidade_base ? null : virg(d.quantidade) + ' ' + (m ? m.sigla : unidade) };
+}
+export function conferirLancamentoParaTela(d, ler) {
+  const c = conferirLancamento(Object.assign({}, d, { autoriza_negativo: d.autoriza_negativo === true }), ler);
+  if (!c.produto || !c.deltas) return { erros: c.erros, faltaSaldo: [] };
+  const saldo = saldoDoProduto(c.produto.id_produto, ler);
+  return { erros: c.erros, faltaSaldo: c.negativos.size ? [{ nome: c.produto.nome, unidade: c.produto.unidade_base, saldo, baixa: c.base }] : [], base: c.base, unidade: c.produto.unidade_base, informado: c.informado, saldoAntes: saldo, saldoDepois: redondo(saldo + c.sinal * c.base) };
+}
+registrarComando('registrar_entrada_estoque', {
+  entidade: 'Movimentacao',
+  validar(d, ler) { return conferirLancamento(d, ler).erros; },
+  planejar(d, ler, ctx) {
+    const c = conferirLancamento(d, ler), p = c.produto, id = novoId('MOV'), autor = negativoTexto(d), neg = c.negativos.size && autor;
+    const obs = [c.informado ? 'Informado: ' + c.informado : null, texto(d.motivo) || null].filter(Boolean).join(' | ') || null;
+    const ops = [{ op: 'inserir', tabela: 'mov_estoque', valores: { id_movimentacao: id, data: d.data.slice(0, 10), id_produto: p.id_produto, produto_nome: p.nome, quantidade: c.base, unidade_base: p.unidade_base, tipo: c.tipo,
+      documento: texto(d.documento) || null, id_aplicacao: null, id_area: null, id_execucao: null, id_movimentacao_revertida: null, id_tratamento: null, responsavel: texto(d.responsavel), observacoes: obs,
+      quantidade_assinada: c.sinal * c.base, situacao: 'Confirmada', autoriza_negativo: neg ? 'Sim' : null, motivo_autorizacao: neg ? autor : null, criado_em: ctx.agora } }].concat(opsSaldoAtual(c.deltas, ler, ctx.agora));
+    return { operacoes: ops, idRegistro: id, antes: 'saldo ' + virg(saldoDoProduto(p.id_produto, ler)) + ' ' + p.unidade_base,
+      depois: c.tipo + ' de ' + virg(c.base) + ' ' + p.unidade_base + ' em "' + p.nome + '"' + (c.informado ? ' (informado ' + c.informado + ')' : '') + (texto(d.documento) ? ', doc. ' + texto(d.documento) : '') + '; saldo ' + virg(redondo(saldoDoProduto(p.id_produto, ler) + c.sinal * c.base)) + ' ' + p.unidade_base,
+      motivo: (texto(d.motivo) || c.tipo + ' de estoque') + (neg ? '; estoque negativo autorizado: ' + autor : '') };
+  }
+});
+
+// Estorno de movimento: cria o movimento inverso (Confirmada) com motivo; o original nao muda. 1 estorno por movimento.
+// dados {id_movimentacao, motivo, data?, responsavel?, autoriza_negativo?, motivo_autorizacao?}
+const TIPOS_TRATAMENTO_MOV = ['Saida por tratamento', 'Entrada por tratamento'];
+function conferirEstorno(d, ler) {
+  const erros = [];
+  const m = texto(d.id_movimentacao) ? ler('mov_estoque', { id_movimentacao: d.id_movimentacao })[0] : null;
+  if (!m) return { erros: ['Movimento não encontrado.'] };
+  if (m.situacao !== 'Confirmada') erros.push('Só movimento confirmado pode ser estornado (831).');
+  if (m.id_tratamento || TIPOS_TRATAMENTO_MOV.includes(m.tipo)) erros.push('Este movimento é de um tratamento de semente: use "Estornar tratamento" (estorna o tratamento inteiro).');
+  if (m.tipo === 'Estorno ou reversao') erros.push('Este movimento já é um estorno: não se estorna um estorno. Se precisar, lance de novo.');
+  if (ler('mov_estoque', { id_movimentacao_revertida: m.id_movimentacao }).length) erros.push('Este movimento já foi estornado (832). Cada movimento só tem um estorno.');
+  if (!texto(d.motivo)) erros.push('Escreva o motivo do estorno.');
+  else if (d.motivo.length > 500) erros.push('Motivo: até 500 letras.');
+  if (d.data !== undefined && d.data !== null && d.data !== '' && !dataOk(d.data)) erros.push('Data inválida (use AAAA-MM-DD).');
+  if (erros.length) return { erros, mov: m };
+  const deltas = new Map([[m.id_produto, -Number(m.quantidade_assinada)]]);
+  const n = conferirNegativo(deltas, d, ler, 'o estorno tira');
+  return { erros: n.erros, mov: m, deltas, negativos: n.negativos };
+}
+export function conferirEstornoParaTela(d, ler) {
+  const c = conferirEstorno(Object.assign({}, d, { autoriza_negativo: d.autoriza_negativo === true }), ler);
+  if (!c.deltas) return { erros: c.erros, faltaSaldo: [] };
+  const p = ler('produtos', { id_produto: c.mov.id_produto })[0], saldo = saldoDoProduto(p.id_produto, ler), dl = c.deltas.get(p.id_produto);
+  return { erros: c.erros, faltaSaldo: c.negativos.size ? [{ nome: p.nome, unidade: p.unidade_base, saldo, baixa: -dl }] : [], saldoAntes: saldo, saldoDepois: redondo(saldo + dl), unidade: p.unidade_base };
+}
+registrarComando('estornar_movimento', {
+  entidade: 'Movimentacao',
+  validar(d, ler) { return conferirEstorno(d, ler).erros; },
+  planejar(d, ler, ctx) {
+    const c = conferirEstorno(d, ler), m = c.mov, id = novoId('MOV'), autor = negativoTexto(d), neg = c.negativos.size && autor, inv = -Number(m.quantidade_assinada);
+    const ops = [{ op: 'inserir', tabela: 'mov_estoque', valores: { id_movimentacao: id, data: texto(d.data) ? d.data.slice(0, 10) : ctx.agora.slice(0, 10), id_produto: m.id_produto, produto_nome: m.produto_nome,
+      quantidade: Math.abs(inv), unidade_base: m.unidade_base, tipo: 'Estorno ou reversao', documento: 'Estorno de ' + (m.documento || m.tipo), id_aplicacao: m.id_aplicacao, id_area: m.id_area, id_execucao: m.id_execucao,
+      id_movimentacao_revertida: m.id_movimentacao, id_tratamento: null, responsavel: texto(d.responsavel) || ctx.usuario, observacoes: texto(d.motivo), quantidade_assinada: inv, situacao: 'Confirmada',
+      autoriza_negativo: neg ? 'Sim' : null, motivo_autorizacao: neg ? autor : null, criado_em: ctx.agora } }].concat(opsSaldoAtual(c.deltas, ler, ctx.agora));
+    return { operacoes: ops, idRegistro: id, antes: m.tipo + ' ' + virg(m.quantidade_assinada) + ' ' + m.unidade_base + ' de "' + m.produto_nome + '" em ' + m.data + ' (' + m.id_movimentacao + ')',
+      depois: 'Estorno ' + (inv > 0 ? '+' : '') + virg(inv) + ' ' + m.unidade_base + '; saldo ' + virg(redondo(saldoDoProduto(m.id_produto, ler) + inv)) + ' ' + m.unidade_base,
+      motivo: texto(d.motivo) + (neg ? '; estoque negativo autorizado: ' + autor : '') };
+  }
+});
+// Nome do tipo de movimento para a tela (o banco guarda sem acento, como a planilha)
+const ROTULO_TIPO_MOV = { 'Saida por aplicacao': 'Saída por aplicação', 'Estorno ou reversao': 'Estorno ou reversão', 'Saida por tratamento': 'Saída por tratamento', 'Entrada por tratamento': 'Entrada por tratamento' };
+export const rotuloTipoMov = (t) => ROTULO_TIPO_MOV[t] || t;
+
+// ---------- Fase C3: tratamento de semente on farm (L3b, 0.0.20, D-077) ----------
+// Receita = tratamento_itens da semente TRATADA (aceitar_tratamento On farm). Registrar = semente base -, cada componente -,
+// semente tratada + (3+ movimentos Confirmada com o mesmo id_tratamento), tudo ou nada. Saldo insuficiente bloqueia, salvo motivo (D-055).
+// Estorno so pelo tratamento inteiro (estornar_tratamento), com motivo, 1 vez: inverte todos os movimentos (RegistrarTratamento/EstornarTratamento v0.9).
+// Quantidade de um componente: dose (ex.: 200 mL/100 kg ou 100 mL/60 mil sem) x semente tratada -> unidade base do componente
+// (QuantidadeComponente modSementes L153). Semente em kg com dose por sementes (ou o contrario) precisa do PMS.
+export function quantidadeComponente({ quantidade, unidadeSemente, pms, dose, unidadeDose, unidadeComponente, medidas }) {
+  const ms = medidas || [];
+  const dm = acharMedida(ms, unidadeDose), sm = acharMedida(ms, unidadeSemente), cm = acharMedida(ms, unidadeComponente);
+  if (!dm) throw new Error('Medida de dose "' + unidadeDose + '" não cadastrada.');
+  if (dm.tipo !== 'Dose' || dm.por === 'ha') throw new Error('"' + dm.sigla + '" não é dose de tratamento (use por kg de semente ou por sementes).');
+  if (!sm) throw new Error('Unidade da semente "' + unidadeSemente + '" não cadastrada.');
+  if (!cm) throw new Error('Unidade do componente "' + unidadeComponente + '" não cadastrada.');
+  // semente em kg (por kg de semente) ou em sementes (por sementes)
+  const grandezaBase = dm.por === 'kg de semente' ? 'Massa' : 'Sementes';
+  let ref = quantidade * sm.fator;
+  if (sm.grandeza !== grandezaBase) {
+    if ([sm.grandeza, grandezaBase].sort().join('-') !== 'Massa-Sementes') throw new Error('A semente em "' + sm.sigla + '" não combina com a dose "' + dm.sigla + '".');
+    if (typeof pms !== 'number' || !(pms > 0)) throw new Error('Para usar a dose "' + dm.sigla + '" com semente em "' + sm.sigla + '" precisa do PMS da semente.');
+    ref = sm.grandeza === 'Sementes' ? ref * pms / 1e6 : ref * 1e6 / pms;
+  }
+  return paraBaseDeRef(dose * dm.fator / dm.quantidade_por * ref, dm, cm, pms);
+}
+
+// Confere o tratamento e calcula tudo (so leitura). dados {id_semente_tratada, quantidade, unidade?, data, responsavel, observacoes?,
+// autoriza_negativo?, motivo_autorizacao?}. Devolve {erros, tratada, base, qt, qb, componentes:[{produto, dose, unidade_dose, q}], deltas, negativos}.
+function conferirTratamento(d, ler) {
+  const erros = [], deltas = new Map(), vazio = { erros, deltas, negativos: new Set(), componentes: [] };
+  const tratada = texto(d.id_semente_tratada) ? ler('produtos', { id_produto: d.id_semente_tratada })[0] : null;
+  const st = tratada ? ler('sementes', { id_produto: tratada.id_produto })[0] : null;
+  if (!tratada || tratada.tipo !== 'Semente' || !st || st.origem_tratamento !== 'On farm' || !st.id_semente_base) return Object.assign(vazio, { erros: ['Escolha uma semente tratada on farm (Cadastros > Sementes > aceitar tratamento On farm).'] });
+  const base = ler('produtos', { id_produto: st.id_semente_base })[0];
+  if (!base) return Object.assign(vazio, { erros: ['A semente base da "' + tratada.nome + '" não existe mais.'] });
+  const sb = ler('sementes', { id_produto: base.id_produto })[0];
+  erros.push(...conferirProdutoParaOperacao(tratada), ...conferirProdutoParaOperacao(base));
+  if (!dataOk(d.data)) erros.push('Data do tratamento inválida (use AAAA-MM-DD).');
+  if (!texto(d.responsavel)) erros.push('Informe o responsável pelo tratamento.');
+  else if (d.responsavel.length > 200) erros.push('Responsável: até 200 letras.');
+  if (d.observacoes !== undefined && d.observacoes !== null && (typeof d.observacoes !== 'string' || d.observacoes.length > 500)) erros.push('Observações: texto de até 500 letras.');
+  const receita = ler('tratamento_itens', { id_semente: tratada.id_produto }).sort((a, b) => a.ordem - b.ordem);
+  if (!receita.length) erros.push('A semente "' + tratada.nome + '" não tem receita: cadastre os produtos do tratamento antes.');
+  if (!numOk(d.quantidade) || !(d.quantidade > 0)) return Object.assign(vazio, { erros: erros.concat(['Informe a quantidade de semente a tratar (maior que zero).']), tratada, base });
+  const medidas = ler('medidas', {}), unidade = texto(d.unidade) || tratada.unidade_base, pms = st.pms || (sb && sb.pms) || null;
+  let qt, qb;
+  try {
+    qt = unidade === tratada.unidade_base ? d.quantidade : quantidadeParaBase(d.quantidade, unidade, tratada.unidade_base, { medidas, pms });
+    qb = tratada.unidade_base === base.unidade_base ? qt : quantidadeParaBase(qt, tratada.unidade_base, base.unidade_base, { medidas, pms: (sb && sb.pms) || pms });
+  } catch (x) { return Object.assign(vazio, { erros: erros.concat([x.message]), tratada, base }); }
+  if (!(qt > 0) || !(qb > 0)) erros.push('A quantidade deu zero na unidade da semente.');
+  const componentes = [];
+  for (const it of receita) {
+    const c = ler('produtos', { id_produto: it.id_componente })[0];
+    if (!c) { erros.push('Produto da receita não encontrado.'); continue; }
+    erros.push(...conferirProdutoParaOperacao(c));
+    try {
+      const q = quantidadeComponente({ quantidade: qt, unidadeSemente: tratada.unidade_base, pms, dose: Number(it.dose), unidadeDose: it.unidade_dose, unidadeComponente: c.unidade_base, medidas });
+      if (!(q > 0)) erros.push('"' + c.nome + '": a quantidade deu zero.');
+      componentes.push({ produto: c, dose: it.dose, unidade_dose: it.unidade_dose, q });
+    } catch (x) { erros.push('"' + c.nome + '": ' + x.message); }
+  }
+  if (erros.length) return Object.assign(vazio, { erros, tratada, base, componentes });
+  somarDelta(deltas, base.id_produto, -qb);
+  for (const c of componentes) somarDelta(deltas, c.produto.id_produto, -c.q);
+  somarDelta(deltas, tratada.id_produto, qt);
+  const n = conferirNegativo(deltas, d, ler, 'o tratamento tira');
+  return { erros: n.erros, tratada, base, qt, qb, componentes, deltas, negativos: n.negativos, informado: unidade === tratada.unidade_base ? null : virg(d.quantidade) + ' ' + unidade };
+}
+// Para a tela (so leitura): o que vai sair e entrar e se falta saldo
+export function conferirTratamentoParaTela(d, ler) {
+  const c = conferirTratamento(Object.assign({}, d, { autoriza_negativo: d.autoriza_negativo === true }), ler);
+  const faltaSaldo = [...c.negativos].map((id) => { const p = ler('produtos', { id_produto: id })[0]; return { nome: p.nome, unidade: p.unidade_base, saldo: saldoDoProduto(id, ler), baixa: -c.deltas.get(id) }; });
+  if (!c.tratada || c.qt === undefined) return { erros: c.erros, faltaSaldo, linhas: [] };
+  const linhas = [{ nome: c.base.nome, sinal: -1, q: c.qb, unidade: c.base.unidade_base, papel: 'semente base' }]
+    .concat(c.componentes.map((x) => ({ nome: x.produto.nome, sinal: -1, q: x.q, unidade: x.produto.unidade_base, papel: 'componente (' + virg(x.dose) + ' ' + x.unidade_dose + ')' })))
+    .concat([{ nome: c.tratada.nome, sinal: 1, q: c.qt, unidade: c.tratada.unidade_base, papel: 'semente tratada' }]);
+  return { erros: c.erros, faltaSaldo, linhas, informado: c.informado };
+}
+registrarComando('registrar_tratamento', {
+  entidade: 'Tratamento',
+  validar(d, ler) { return conferirTratamento(d, ler).erros; },
+  planejar(d, ler, ctx) {
+    const c = conferirTratamento(d, ler), idT = novoId('TRT'), data = d.data.slice(0, 10), resp = texto(d.responsavel), autor = negativoTexto(d);
+    const doc = 'Tratamento ' + c.tratada.nome;
+    const ops = [{ op: 'inserir', tabela: 'tratamentos', valores: { id_tratamento: idT, data, id_semente_tratada: c.tratada.id_produto, id_semente_base: c.base.id_produto, quantidade: c.qt, unidade: c.tratada.unidade_base,
+      responsavel: resp, situacao: 'Confirmado', motivo_estorno: null, criado_em: ctx.agora, atualizado_em: null } }];
+    const mov = (p, q, tipo, obs) => {
+      const neg = c.negativos.has(p.id_produto) && autor;
+      ops.push({ op: 'inserir', tabela: 'mov_estoque', valores: { id_movimentacao: novoId('MOV'), data, id_produto: p.id_produto, produto_nome: p.nome, quantidade: Math.abs(q), unidade_base: p.unidade_base, tipo, documento: doc,
+        id_aplicacao: null, id_area: null, id_execucao: null, id_movimentacao_revertida: null, id_tratamento: idT, responsavel: resp, observacoes: obs || null, quantidade_assinada: q, situacao: 'Confirmada',
+        autoriza_negativo: neg ? 'Sim' : null, motivo_autorizacao: neg ? autor : null, criado_em: ctx.agora } });
+    };
+    mov(c.base, -c.qb, 'Saida por tratamento', texto(d.observacoes) || null);
+    for (const x of c.componentes) mov(x.produto, -x.q, 'Saida por tratamento', 'Receita ' + virg(x.dose) + ' ' + x.unidade_dose);
+    mov(c.tratada, c.qt, 'Entrada por tratamento', c.informado ? 'Informado: ' + c.informado : null);
+    ops.push(...opsSaldoAtual(c.deltas, ler, ctx.agora));
+    return { operacoes: ops, idRegistro: idT, antes: null,
+      depois: 'Tratamento em ' + data + ' por ' + resp + ': ' + c.base.nome + ' -' + virg(c.qb) + ' ' + c.base.unidade_base + '; ' + c.componentes.map((x) => x.produto.nome + ' -' + virg(x.q) + ' ' + x.produto.unidade_base).join('; ') + '; ' + c.tratada.nome + ' +' + virg(c.qt) + ' ' + c.tratada.unidade_base,
+      motivo: 'Tratamento de semente on farm' + (c.negativos.size && autor ? '; estoque negativo autorizado: ' + autor : '') };
+  }
+});
+
+// Estorno do tratamento inteiro: um movimento inverso para cada movimento do tratamento; tratamento fica "Estornado" com o motivo.
+// dados {id_tratamento, motivo, data?, responsavel?, autoriza_negativo?, motivo_autorizacao?}
+function conferirEstornoTratamento(d, ler) {
+  const erros = [];
+  const t = texto(d.id_tratamento) ? ler('tratamentos', { id_tratamento: d.id_tratamento })[0] : null;
+  if (!t) return { erros: ['Tratamento não encontrado.'] };
+  if (t.situacao === 'Estornado') erros.push('Este tratamento já foi estornado. Cada tratamento só tem um estorno.');
+  if (!texto(d.motivo)) erros.push('Escreva o motivo do estorno do tratamento.');
+  else if (d.motivo.length > 500) erros.push('Motivo: até 500 letras.');
+  if (d.data !== undefined && d.data !== null && d.data !== '' && !dataOk(d.data)) erros.push('Data inválida (use AAAA-MM-DD).');
+  const movs = ler('mov_estoque', { id_tratamento: t.id_tratamento, situacao: 'Confirmada' }).filter((m) => TIPOS_TRATAMENTO_MOV.includes(m.tipo));
+  if (!movs.length) erros.push('Os movimentos deste tratamento não foram encontrados.');
+  if (movs.some((m) => ler('mov_estoque', { id_movimentacao_revertida: m.id_movimentacao }).length)) erros.push('Algum movimento deste tratamento já foi estornado (832).');
+  if (erros.length) return { erros, trat: t, movs };
+  const deltas = new Map();
+  for (const m of movs) somarDelta(deltas, m.id_produto, -Number(m.quantidade_assinada));
+  const n = conferirNegativo(deltas, d, ler, 'o estorno tira');
+  return { erros: n.erros, trat: t, movs, deltas, negativos: n.negativos };
+}
+export function conferirEstornoTratamentoParaTela(d, ler) {
+  const c = conferirEstornoTratamento(Object.assign({}, d, { autoriza_negativo: d.autoriza_negativo === true }), ler);
+  if (!c.deltas) return { erros: c.erros, faltaSaldo: [], linhas: [] };
+  const faltaSaldo = [...c.negativos].map((id) => { const p = ler('produtos', { id_produto: id })[0]; return { nome: p.nome, unidade: p.unidade_base, saldo: saldoDoProduto(id, ler), baixa: -c.deltas.get(id) }; });
+  return { erros: c.erros, faltaSaldo, linhas: c.movs.map((m) => ({ nome: m.produto_nome, inv: -Number(m.quantidade_assinada), unidade: m.unidade_base })) };
+}
+registrarComando('estornar_tratamento', {
+  entidade: 'Tratamento',
+  validar(d, ler) { return conferirEstornoTratamento(d, ler).erros; },
+  planejar(d, ler, ctx) {
+    const c = conferirEstornoTratamento(d, ler), t = c.trat, autor = negativoTexto(d), data = texto(d.data) ? d.data.slice(0, 10) : ctx.agora.slice(0, 10), motivo = texto(d.motivo);
+    const ops = c.movs.map((m) => {
+      const inv = -Number(m.quantidade_assinada), neg = c.negativos.has(m.id_produto) && autor;
+      return { op: 'inserir', tabela: 'mov_estoque', valores: { id_movimentacao: novoId('MOV'), data, id_produto: m.id_produto, produto_nome: m.produto_nome, quantidade: Math.abs(inv), unidade_base: m.unidade_base,
+        tipo: 'Estorno ou reversao', documento: 'Estorno de ' + (m.documento || m.tipo), id_aplicacao: null, id_area: null, id_execucao: null, id_movimentacao_revertida: m.id_movimentacao, id_tratamento: t.id_tratamento,
+        responsavel: texto(d.responsavel) || ctx.usuario, observacoes: motivo, quantidade_assinada: inv, situacao: 'Confirmada', autoriza_negativo: neg ? 'Sim' : null, motivo_autorizacao: neg ? autor : null, criado_em: ctx.agora } };
+    });
+    ops.push({ op: 'atualizar', tabela: 'tratamentos', chave: { id_tratamento: t.id_tratamento }, set: { situacao: 'Estornado', motivo_estorno: motivo, atualizado_em: ctx.agora } });
+    ops.push(...opsSaldoAtual(c.deltas, ler, ctx.agora));
+    return { operacoes: ops, idRegistro: t.id_tratamento, antes: 'Tratamento de ' + t.data + ' (' + virg(t.quantidade) + ' ' + t.unidade + ') Confirmado',
+      depois: 'Estornado: ' + c.movs.map((m) => m.produto_nome + ' ' + (-m.quantidade_assinada > 0 ? '+' : '') + virg(-m.quantidade_assinada) + ' ' + m.unidade_base).join('; '),
+      motivo: motivo + (c.negativos.size && autor ? '; estoque negativo autorizado: ' + autor : '') };
+  }
+});
+
+// ---------- Extrato de movimentos / kardex (t06): so leitura ----------
+// Por produto: movimentos Confirmada em ordem de data, com entrada, saida, saldo apos cada um, tipo, origem e motivo.
+// Periodo {de?, ate?} (AAAA-MM-DD): o saldo anterior soma o saldo inicial e os movimentos antes de "de".
+// movimentos: todos os mov_estoque (ja lidos); tratamentos: para o nome da origem. Devolve {saldoAnterior, linhas, entradas, saidas, saldoFinal}.
+export function extratoProduto(produto, movimentos, periodo) {
+  const de = periodo && periodo.de ? String(periodo.de).slice(0, 10) : '', ate = periodo && periodo.ate ? String(periodo.ate).slice(0, 10) : '';
+  const todos = (movimentos || []).filter((m) => m.id_produto === produto.id_produto && m.situacao === 'Confirmada')
+    .sort((a, b) => String(a.data).localeCompare(String(b.data)) || String(a.criado_em).localeCompare(String(b.criado_em)) || String(a.id_movimentacao).localeCompare(String(b.id_movimentacao)));
+  const porId = new Map((movimentos || []).map((m) => [m.id_movimentacao, m]));
+  let saldo = Number(produto.saldo_inicial) || 0, saldoAnterior = null, entradas = 0, saidas = 0;
+  const linhas = [];
+  for (const m of todos) {
+    const dia = String(m.data).slice(0, 10), q = Number(m.quantidade_assinada) || 0;
+    if (ate && dia > ate) break;
+    if (de && dia < de) { saldo = redondo(saldo + q); continue; }
+    if (saldoAnterior === null) saldoAnterior = saldo;
+    saldo = redondo(saldo + q);
+    if (q > 0) entradas = redondo(entradas + q); else saidas = redondo(saidas - q);
+    linhas.push({ id_movimentacao: m.id_movimentacao, data: dia, tipo: rotuloTipoMov(m.tipo), entrada: q > 0 ? q : null, saida: q < 0 ? -q : null, saldo,
+      origem: origemMovimento(m, porId), motivo: [m.observacoes, m.autoriza_negativo === 'Sim' ? 'estoque negativo autorizado: ' + m.motivo_autorizacao : null].filter(Boolean).join(' | ') || '',
+      responsavel: m.responsavel || '', unidade: m.unidade_base });
+  }
+  return { saldoAnterior: saldoAnterior === null ? saldo : saldoAnterior, linhas, entradas, saidas, saldoFinal: saldo, unidade: produto.unidade_base };
+}
+// Origem legivel (nunca ID): ficha 0001-S01, entrada (doc.), ajuste, estorno de ..., tratamento
+function origemMovimento(m, porId) {
+  const cod = (doc) => { const x = String(doc || '').match(/(\d{4,}-S\d{2,})\s*$/); return x ? x[1] : null; };
+  if (m.tipo === 'Saida por aplicacao') return 'Ficha ' + (cod(m.documento) || '?');
+  if (m.tipo === 'Entrada') return 'Entrada' + (m.documento ? ' (' + m.documento + ')' : '');
+  if (m.tipo === 'Ajuste positivo' || m.tipo === 'Ajuste negativo') return 'Ajuste' + (m.documento ? ' (' + m.documento + ')' : '');
+  if (m.tipo === 'Saida por tratamento' || m.tipo === 'Entrada por tratamento') return m.documento || 'Tratamento de semente';
+  if (m.tipo === 'Estorno ou reversao') {
+    const o = porId.get(m.id_movimentacao_revertida);
+    return 'Estorno de ' + (o ? origemMovimento(o, porId).replace(/^Ficha /, 'ficha ').replace(/^Entrada/, 'entrada').replace(/^Ajuste/, 'ajuste') + ' de ' + o.data.slice(0, 10).split('-').reverse().join('/') : 'movimento');
+  }
+  return m.documento || m.tipo;
+}
+
+// ======================= FASE D (L4, 0.0.21, D-078): consulta, historico e painel. SO LEITURA, funcoes puras =======================
+// T = tabelas ja lidas {execucao_itens, aplicacoes, aplicacao_areas, mov_estoque, produtos, aplicacao_saidas}. Nada aqui grava.
+// Mes derivado da data efetiva (nunca digitado). Execucao Pendente nao entra. Estorno de movimento NAO tira a execucao do historico
+// (P-46/D-076: o estorno devolve so o estoque): a linha fica e vem com `estornadas` > 0 para a tela avisar.
+export const mesDaData = (d) => { const m = /^(\d{4})-(\d{2})/.exec(String(d || '')); return m ? m[1] + '-' + m[2] : ''; };
+
+// Historico = consolidacao ficha x area x produto so de execucao CONFIRMADA (recriavel da execucao, como o v0.9).
+// Filtros f: {safra, id_area, id_produto, de, ate} ('' ou ausente = todos). Mais recente primeiro.
+export function historicoConsolidado(T, f) {
+  f = f || {};
+  const fichas = new Map((T.aplicacoes || []).map((a) => [a.id_aplicacao, a]));
+  const estornados = new Set((T.mov_estoque || []).filter((m) => m.id_movimentacao_revertida && m.situacao === 'Confirmada').map((m) => m.id_movimentacao_revertida));
+  const grupos = new Map();
+  for (const e of (T.execucao_itens || [])) {
+    if (e.situacao !== 'Confirmada') continue;
+    const k = e.id_aplicacao + '|' + e.id_area + '|' + e.id_produto;
+    if (!grupos.has(k)) grupos.set(k, []);
+    grupos.get(k).push(e);
+  }
+  const linhas = [];
+  for (const exs of grupos.values()) {
+    const e0 = exs[0], ficha = fichas.get(e0.id_aplicacao) || {};
+    const porItem = new Map();
+    for (const e of exs) porItem.set(e.id_item, redondo((porItem.get(e.id_item) || 0) + Number(e.hectares_tratados)));
+    const tratados = Math.max(...porItem.values()), previstos = Math.max(...exs.map((e) => Number(e.hectares_previstos)));
+    const ult = exs.slice().sort((a, b) => String(a.data_efetiva).localeCompare(String(b.data_efetiva)) || String(a.confirmado_em).localeCompare(String(b.confirmado_em))).pop();
+    const ar = (T.aplicacao_areas || []).find((a) => a.id_aplicacao === e0.id_aplicacao && a.id_area === e0.id_area) || {};
+    linhas.push({ id_aplicacao: e0.id_aplicacao, numero: e0.numero, safra: ficha.safra || '', cultivar: ar.cultivar || ficha.cultivar || '', parte: ar.parte || '',
+      id_area: e0.id_area, area_nome: e0.area_nome, id_produto: e0.id_produto, produto_nome: e0.produto_nome,
+      hectares_previstos: previstos, hectares_tratados: tratados,
+      quantidade_recomendada: redondo(exs.reduce((t, e) => t + Number(e.quantidade_recomendada), 0)), quantidade_efetiva: redondo(exs.reduce((t, e) => t + Number(e.quantidade_efetiva), 0)),
+      unidade: e0.unidade_quantidade, data_efetiva: String(ult.data_efetiva).slice(0, 10), mes: mesDaData(ult.data_efetiva), responsavel: ult.responsavel,
+      situacao: tratados >= previstos - 1e-9 ? 'Executada' : 'Parcialmente executada', etapas: new Set(exs.map((e) => e.id_etapa)).size,
+      movimentos: exs.length, estornadas: exs.filter((e) => estornados.has(e.id_movimentacao)).length });
+  }
+  const de = f.de ? String(f.de).slice(0, 10) : '', ate = f.ate ? String(f.ate).slice(0, 10) : '';
+  return linhas.filter((l) => (!f.safra || l.safra === f.safra) && (!f.id_area || l.id_area === f.id_area) && (!f.id_produto || l.id_produto === f.id_produto)
+    && (!de || l.data_efetiva >= de) && (!ate || l.data_efetiva <= ate))
+    .sort((a, b) => b.data_efetiva.localeCompare(a.data_efetiva) || b.numero - a.numero || String(a.produto_nome).localeCompare(String(b.produto_nome)));
+}
+
+// Painel safra x produto: quantidade aplicada (efetiva), hectares (soma das aplicacoes), n de fichas e custo.
+// Custo = quantidade x preco SO quando houver preco do produto em `precos` {id_produto: preco por unidade base}; o esquema ainda nao guarda preco (null).
+// f: {safra, id_produto}. Devolve {linhas, safras, produtos, estornadas}.
+export function painelSafraProduto(T, f, precos) {
+  f = f || {};
+  const todas = historicoConsolidado(T, {});
+  const grupos = new Map();
+  for (const l of todas) {
+    if ((f.safra && l.safra !== f.safra) || (f.id_produto && l.id_produto !== f.id_produto)) continue;
+    const k = l.safra + '|' + l.id_produto + '|' + l.unidade;
+    if (!grupos.has(k)) grupos.set(k, { safra: l.safra, id_produto: l.id_produto, produto_nome: l.produto_nome, unidade: l.unidade, quantidade: 0, recomendada: 0, hectares: 0, fichas: new Set(), estornadas: 0 });
+    const g = grupos.get(k);
+    g.quantidade = redondo(g.quantidade + l.quantidade_efetiva); g.recomendada = redondo(g.recomendada + l.quantidade_recomendada);
+    g.hectares = redondo(g.hectares + l.hectares_tratados); g.fichas.add(l.id_aplicacao); g.estornadas += l.estornadas;
+  }
+  const linhas = [...grupos.values()].map((g) => { const p = precos && precos[g.id_produto]; return { safra: g.safra, id_produto: g.id_produto, produto_nome: g.produto_nome, unidade: g.unidade, quantidade: g.quantidade, recomendada: g.recomendada,
+    hectares: g.hectares, fichas: g.fichas.size, estornadas: g.estornadas, custo: p === undefined || p === null ? null : redondo(g.quantidade * Number(p)) }; })
+    .sort((a, b) => b.safra.localeCompare(a.safra) || String(a.produto_nome).localeCompare(String(b.produto_nome), 'pt-BR'));
+  return { linhas, safras: [...new Set(todas.map((l) => l.safra))].sort().reverse(), produtos: [...new Map(todas.map((l) => [l.id_produto, l.produto_nome])).entries()].map(([id, nome]) => ({ id_produto: id, nome })).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')),
+    estornadas: linhas.reduce((t, l) => t + l.estornadas, 0) };
+}
+
+// Inicio com numeros reais: fichas esperando execucao (e quanto falta), produtos abaixo do minimo, ultimas execucoes. hoje = AAAA-MM-DD.
+export function resumoInicio(T, hoje) {
+  const saidas = T.aplicacao_saidas || [], exs = (T.execucao_itens || []).filter((e) => e.situacao === 'Confirmada');
+  const feitos = (s) => exs.filter((e) => e.id_item === s.id_item && e.id_area === s.id_area && e.id_aplicacao === s.id_aplicacao).reduce((t, e) => t + Number(e.hectares_tratados), 0);
+  const fichas = (T.aplicacoes || []).filter((a) => a.situacao === 'Recomendada' || a.situacao === 'Parcialmente executada').sort((a, b) => b.numero - a.numero).map((a) => {
+    const ss = saidas.filter((s) => s.id_aplicacao === a.id_aplicacao && s.situacao !== 'Cancelada');
+    const areas = (T.aplicacao_areas || []).filter((x) => x.id_aplicacao === a.id_aplicacao);
+    return { id_aplicacao: a.id_aplicacao, numero: a.numero, situacao: a.situacao, safra: a.safra, data_prevista: a.data_prevista || '', vencida: !!(a.data_prevista && hoje && String(a.data_prevista).slice(0, 10) < hoje),
+      areas: areas.map((x) => x.area_nome + (x.parte ? ' (' + x.parte + ')' : '')).join(', '), faltam: redondo(Math.max(0, ...ss.map((s) => Number(s.hectares) - feitos(s)))) };
+  });
+  const sal = calcularSaldos(T.produtos || [], T.mov_estoque || []);
+  const baixos = (T.produtos || []).filter((p) => p.situacao === 'Ativo' && abaixoDoMinimo(sal.get(p.id_produto), p.estoque_minimo))
+    .map((p) => ({ id_produto: p.id_produto, nome: p.nome, saldo: sal.get(p.id_produto), minimo: p.estoque_minimo, unidade: p.unidade_base })).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  const estornados = new Set((T.mov_estoque || []).filter((m) => m.id_movimentacao_revertida && m.situacao === 'Confirmada').map((m) => m.id_movimentacao_revertida));
+  const ultimas = exs.slice().sort((a, b) => String(b.data_efetiva).localeCompare(String(a.data_efetiva)) || String(b.confirmado_em).localeCompare(String(a.confirmado_em))).slice(0, 5)
+    .map((e) => ({ data: String(e.data_efetiva).slice(0, 10), numero: e.numero, area_nome: e.area_nome, produto_nome: e.produto_nome, hectares: e.hectares_tratados, quantidade: e.quantidade_efetiva, unidade: e.unidade_quantidade, responsavel: e.responsavel, estornada: estornados.has(e.id_movimentacao) }));
+  return { fichas, baixos, ultimas };
+}

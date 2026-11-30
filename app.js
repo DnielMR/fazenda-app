@@ -2,7 +2,7 @@
 // 1) login Google  2) ler/gravar arquivo numa pasta do Google Drive
 // 3) banco SQLite local no aparelho, com envio e recebimento via Drive.
 (function () {
-  const VERSAO_APP = '0.0.18'; // mudar junto com index.html, config.js e sw.js
+  const VERSAO_APP = '0.0.22'; // mudar junto com index.html, config.js e sw.js
   const cfg = window.APP_CONFIG;
   const $ = (id) => document.getElementById(id);
 
@@ -229,6 +229,7 @@
   }
   // Consulta somente leitura: lista as tabelas com a contagem e mostra as primeiras linhas.
   let tabelaAtual = '';
+  let atualizador = null; // 0.0.22 (D-079): atualizar.js; montado mais abaixo
   function mostrarTabelas(lista) {
     $('linhas').textContent = lista.length + ' tabelas, ' + lista.reduce((s, t) => s + t.linhas, 0) + ' linhas';
     const sel = $('tabelas'), anterior = tabelaAtual;
@@ -239,11 +240,15 @@
     const preferida = lista.find((t) => t.nome === anterior) || lista.find((t) => t.linhas > 0) || lista[0];
     if (preferida) { sel.value = preferida.nome; mostrarLinhas(preferida.nome); } else { $('grade').textContent = '(banco sem tabelas)'; }
     carregarFichas(); // o banco mudou: a lista de fichas tambem
+    if (window.TelaEstoque) window.TelaEstoque.carregar(); // aplicar (execucao) e galpao (estoque), tela_estoque.js (Fase C)
+    if (window.TelaPainel) window.TelaPainel.carregar(); // historico de aplicacoes e painel safra x produto (so leitura), tela_painel.js (Fase D)
+    if (window.TelaTratamento) window.TelaTratamento.carregar(); // tratamento de semente on farm (C3), tela_tratamento.js
     if (window.TelaCadastros) { window.TelaCadastros.carregarAreas(); window.TelaCadastros.carregarMedidas(); window.TelaCadastros.carregarProdutos(); } // areas (A1), medidas (A4) e produtos (A2), tela_cadastros.js
     if (window.TelaSementes) { window.TelaSementes.carregarSementes(); window.TelaSementes.carregarCultivares(); } // sementes, cultivares e codigos (A3), tela_sementes.js
     if (window.TelaSafras) window.TelaSafras.carregarSafras(); // safras em partes (A5), tela_safras.js
     if (window.TelaHistorico) window.TelaHistorico.carregar(); // historico de mudancas e copias (D-068), historico.js
     if (window.Nav) window.Nav.atualizar(chamar, lista); // tela Inicio: contagens e ultima copia (nav.js)
+    if (atualizador) atualizador.tudoAtual(); // todas as telas acabaram de ser recarregadas
   }
   async function mostrarLinhas(nome) {
     tabelaAtual = nome;
@@ -517,6 +522,29 @@
   }
   // Fichas (lista, detalhe, emitir, PDF): tela_fichas.js (Fase B)
   function carregarFichas() { if (window.TelaFichas) return window.TelaFichas.carregar(); }
+  // 0.0.22 (D-079): ponto central de atualizacao. Depois de gravar (Tela.gravar), as OUTRAS telas se recarregam do banco quando a pessoa
+  // entra nelas; a tela em uso nao e mexida (nao pisca e o que esta sendo digitado fica). Cada rota recarrega o mesmo que mostrarTabelas recarrega.
+  const W = window;
+  const doBanco = (f) => async () => { const l = await chamar('tabelas'); return f(l); };
+  atualizador = W.Atualizador.criar({
+    inicio: doBanco((l) => W.Nav && W.Nav.atualizar(chamar, l)),
+    fichas: () => carregarFichas(),
+    safras: () => W.TelaSafras && W.TelaSafras.carregarSafras(),
+    aplicar: () => W.TelaEstoque && W.TelaEstoque.carregarAplicar(),
+    galpao: () => W.TelaEstoque && W.TelaEstoque.carregarGalpao(),
+    tratamento: () => W.TelaTratamento && W.TelaTratamento.carregar(),
+    aplicacoes: () => W.TelaPainel && W.TelaPainel.carregarHistorico(),
+    painel: () => W.TelaPainel && W.TelaPainel.carregarPainel(),
+    talhoes: () => W.TelaCadastros && W.TelaCadastros.carregarAreas(),
+    produtos: () => W.TelaCadastros && W.TelaCadastros.carregarProdutos(),
+    medidas: () => W.TelaCadastros && W.TelaCadastros.carregarMedidas(),
+    sementes: () => W.TelaSementes && W.TelaSementes.carregarSementes(),
+    cultivares: () => W.TelaSementes && W.TelaSementes.carregarCultivares(),
+    configuracoes: doBanco((l) => { if (W.TelaHistorico) W.TelaHistorico.carregar(); return W.Nav && W.Nav.atualizar(chamar, l); }),
+    consulta: async () => { mostrarTabelas(await chamar('tabelas')); }
+  }, (e) => log('Não consegui atualizar a tela: ' + ((e && e.message) || e), 'erro'));
+  if (window.Tela) window.Tela.aoGravou = () => atualizador.gravou();
+  window.addEventListener('hashchange', () => { if (window.Nav) atualizador.entrou(window.Nav.rotaAtual()); });
   const NOME_TABELA = { areas: 'Área', produtos: 'Produto', sementes: 'Semente', safras: 'Safra', safra_cultivos: 'Parte da safra', grupos: 'Grupo', principios_ativos: 'Princípio ativo', medidas: 'Medida', cultivares: 'Cultivar', codigos: 'Código', aplicacoes: 'Ficha', mov_estoque: 'Movimento de estoque' };
   const el = (tag, txt, css) => { const e = document.createElement(tag); if (txt !== undefined) e.textContent = txt; if (css) e.style.cssText = css; return e; };
 

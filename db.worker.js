@@ -488,8 +488,7 @@ function mesclar(decisoes, parcial, arquivo, usuario) {
       const fk = db.selectArrays('PRAGMA foreign_key_check');
       if (!fk.length) break;
       for (const f of fk) {
-        const chaveV = db.selectValue('SELECT * FROM "' + f[0] + '" WHERE rowid = ?', [f[1]]);
-        const msg = 'chave "' + chaveV + '": aponta para um registro que não existe em ' + f[2];
+        const msg = 'um registro aponta para outro que não existe em ' + f[2]; // 0.0.22: sem a chave (ID nao aparece, D-060)
         if (parcial) {
           if (!vistos.has(f[0] + '|' + f[1])) { // I2: conta o que sai junto (dependentes) e quais produtos com movimento de estoque caem
             vistos.add(f[0] + '|' + f[1]); cascata[f[0]] = (cascata[f[0]] || 0) + 1;
@@ -742,14 +741,13 @@ const acoes = {
           const fk = db.selectArrays('PRAGMA foreign_key_check');
           if (!fk.length) break;
           for (const f of fk) {
-            const chave = db.selectValue('SELECT * FROM "' + f[0] + '" WHERE rowid = ?', [f[1]]);
-            const msg = 'aponta para um registro que não existe em ' + f[2];
+            const msg = 'um registro aponta para outro que não existe em ' + f[2];
             if (parcial && !vistos.has(f[0] + '|' + f[1])) { // I2: conta os dependentes que saem junto e os produtos com movimento que caem
               vistos.add(f[0] + '|' + f[1]); cascata[f[0]] = (cascata[f[0]] || 0) + 1;
               if (f[0] === 'mov_estoque' && f[2] === 'produtos') { const idp = db.selectValue('SELECT id_produto FROM mov_estoque WHERE rowid = ?', [f[1]]); prodMov.set(idp, (prodMov.get(idp) || 0) + 1); }
             }
-            if (parcial) { descartar(f[0], null, 'chave "' + chave + '": ' + msg); db.exec({ sql: 'DELETE FROM "' + f[0] + '" WHERE rowid = ?', bind: [f[1]] }); }
-            else erro(f[0], null, 'chave "' + chave + '": ' + msg);
+            if (parcial) { descartar(f[0], null, msg); db.exec({ sql: 'DELETE FROM "' + f[0] + '" WHERE rowid = ?', bind: [f[1]] }); }
+            else erro(f[0], null, msg);
           }
           if (!parcial) break;
         }

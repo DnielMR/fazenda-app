@@ -7,7 +7,7 @@
   'use strict';
 
   const TELA = { Area: 'Áreas', Medida: 'Medidas', Produto: 'Produtos', Grupo: 'Produtos', 'Principio ativo': 'Produtos', Aplicacao: 'Fichas', Semente: 'Sementes', Safra: 'Safras', Sistema: 'Sistema' };
-  const REGEX_ID = /\b(?:[A-Z]{2,6}-[0-9A-F]{32}|Are\d{2,})\b/g;
+  const REGEX_ID = /\b(?:[A-Z]{2,6}-[0-9A-F]{32}|Are\d{2,}|(?:APA|APL|CMD|CUL|CVR|ETA|EXE|HIS|ITM|MED|MOV|PRO|SAF|SAI|SCU|SEM|TRT)-(?=[0-9A-Za-z-]*\d)[0-9A-Za-z]+(?:-[0-9A-Za-z]+)*)\b/g; // 0.0.22: tambem chave curta da planilha (MOV-0001)
   const p2 = (n) => String(n).padStart(2, '0');
   const dataHora = (q) => { const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/.exec(String(q || '')); return m ? m[3] + '/' + m[2] + '/' + m[1] + (m[4] ? ' ' + m[4] + ':' + m[5] : '') : String(q || ''); };
 

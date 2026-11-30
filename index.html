@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR" data-versao="0.0.18">
+<html lang="pt-BR" data-versao="0.0.22">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -23,6 +23,13 @@
   <h4>Planejamento</h4>
   <a href="#/fichas" data-rota="fichas"><svg class="ico" aria-hidden="true"><use href="#i-prancheta"/></svg><span>Fichas</span></a>
   <a href="#/safras" data-rota="safras"><svg class="ico" aria-hidden="true"><use href="#i-safra"/></svg><span>Safras</span></a>
+  <h4>Galpão</h4>
+  <a href="#/aplicar" data-rota="aplicar"><svg class="ico" aria-hidden="true"><use href="#i-exec"/></svg><span>Aplicar (execução)</span></a>
+  <a href="#/galpao" data-rota="galpao"><svg class="ico" aria-hidden="true"><use href="#i-galpao"/></svg><span>Estoque</span></a>
+  <a href="#/tratamento" data-rota="tratamento"><svg class="ico" aria-hidden="true"><use href="#i-semente"/></svg><span>Tratamento de sementes</span></a>
+  <h4>Consultas</h4>
+  <a href="#/aplicacoes" data-rota="aplicacoes"><svg class="ico" aria-hidden="true"><use href="#i-historico"/></svg><span>Histórico de aplicações</span></a>
+  <a href="#/painel" data-rota="painel"><svg class="ico" aria-hidden="true"><use href="#i-safra"/></svg><span>Painel da safra</span></a>
   <h4>Cadastros</h4>
   <a href="#/talhoes" data-rota="talhoes"><svg class="ico" aria-hidden="true"><use href="#i-talhao"/></svg><span>Talhões</span></a>
   <a href="#/produtos" data-rota="produtos"><svg class="ico" aria-hidden="true"><use href="#i-produto"/></svg><span>Produtos</span></a>
@@ -30,10 +37,8 @@
   <a href="#/cultivares" data-rota="cultivares"><svg class="ico" aria-hidden="true"><use href="#i-tag"/></svg><span>Cultivares e códigos</span></a>
   <a href="#/medidas" data-rota="medidas"><svg class="ico" aria-hidden="true"><use href="#i-medida"/></svg><span>Medidas</span></a>
   <h4>Sistema</h4>
-  <a href="#/importar" data-rota="importar"><svg class="ico" aria-hidden="true"><use href="#i-baixar"/></svg><span>Importar planilha</span></a>
-  <a href="#/banco" data-rota="banco"><svg class="ico" aria-hidden="true"><use href="#i-nuvem"/></svg><span>Banco / Drive</span></a>
-  <a href="#/historico" data-rota="historico"><svg class="ico" aria-hidden="true"><use href="#i-historico"/></svg><span>Histórico de mudanças</span></a>
-  <a href="#/consulta" data-rota="consulta"><svg class="ico" aria-hidden="true"><use href="#i-busca"/></svg><span>Consulta</span></a>
+  <a href="#/configuracoes" data-rota="configuracoes"><svg class="ico" aria-hidden="true"><use href="#i-nuvem"/></svg><span>Configurações</span></a>
+  <a href="#/consulta" data-rota="consulta"><svg class="ico" aria-hidden="true"><use href="#i-busca"/></svg><span>Consulta dos dados</span></a>
   <div class="lat-rodape" id="cardBackup"><b><svg class="ico" aria-hidden="true"><use href="#i-nuvem-ok"/></svg> Cópia de segurança</b><span id="cardBackupTxt">carregando...</span></div>
 </nav>
 <div class="coluna">
@@ -44,15 +49,17 @@
 <main class="conteudo" id="conteudo">
 <div class="tela" data-tela="inicio" hidden>
   <header class="cab-tela"><div><p class="chips-linha"><span class="selo cinza">PAINEL DIÁRIO</span><span id="inicioSafra" class="mini-txt"></span></p><h1>Início</h1><p class="sub" id="inicioSub">O que fazer hoje?</p></div></header>
-  <div class="grandes">
+  <div class="grandes" style="grid-template-columns:repeat(auto-fit,minmax(240px,1fr))">
     <a class="grande verde" href="#/fichas"><span class="g-ic"><svg class="ico" aria-hidden="true"><use href="#i-mais"/></svg></span><span class="g-tx"><b>Emitir ficha</b><small>Planejar nova aplicação de defensivos ou adubo</small></span></a>
-    <div class="grande azul" aria-disabled="true"><span class="g-ic"><svg class="ico" aria-hidden="true"><use href="#i-exec"/></svg></span><span class="g-tx"><b>Registrar execução</b><small>Baixar aplicação realizada em campo</small></span><span class="em-breve">EM BREVE</span></div>
+    <a class="grande azul" href="#/aplicar"><span class="g-ic"><svg class="ico" aria-hidden="true"><use href="#i-exec"/></svg></span><span class="g-tx"><b>Registrar execução</b><small>Baixar aplicação realizada em campo</small></span></a>
+    <a class="grande" style="background:#e65100" href="#/galpao"><span class="g-ic"><svg class="ico" aria-hidden="true"><use href="#i-caixa"/></svg></span><span class="g-tx"><b>Entrada no Galpão</b><small>Lançar compra ou ajuste de estoque</small></span></a>
   </div>
   <div class="grade3">
-    <section class="cartao"><div class="c-cab"><span class="c-ic azul"><svg class="ico" aria-hidden="true"><use href="#i-prancheta"/></svg></span><h2>Fichas para executar</h2></div><div class="c-vazio"><svg class="ico xl" aria-hidden="true"><use href="#i-prancheta"/></svg><p>Em breve: as fichas emitidas aparecem aqui.</p></div></section>
-    <section class="cartao"><div class="c-cab"><span class="c-ic laranja"><svg class="ico" aria-hidden="true"><use href="#i-caixa"/></svg></span><h2>Alertas de estoque</h2></div><div class="c-vazio"><svg class="ico xl" aria-hidden="true"><use href="#i-galpao"/></svg><p>Em breve: produtos abaixo do mínimo aparecem aqui.</p></div></section>
+    <section class="cartao"><div class="c-cab"><span class="c-ic azul"><svg class="ico" aria-hidden="true"><use href="#i-prancheta"/></svg></span><h2>Fichas para executar</h2><span class="contador" id="nFichas">0</span></div><div id="listaFichas" class="linhas"><div class="c-vazio">Nenhuma ficha pendente de execução.</div></div><a class="btn-claro" href="#/aplicar">Registrar execução <svg class="ico mini" aria-hidden="true"><use href="#i-seta"/></svg></a></section>
+    <section class="cartao"><div class="c-cab"><span class="c-ic laranja"><svg class="ico" aria-hidden="true"><use href="#i-caixa"/></svg></span><h2>Alertas de estoque</h2><span class="contador" id="nAlertas">0</span></div><div id="listaAlertas" class="linhas"><div class="c-vazio">Nenhum alerta de estoque.</div></div><a class="btn-claro" href="#/galpao">Ver Galpão <svg class="ico mini" aria-hidden="true"><use href="#i-seta"/></svg></a></section>
     <section class="cartao"><div class="c-cab"><span class="c-ic verde"><svg class="ico" aria-hidden="true"><use href="#i-safra"/></svg></span><h2>Safras abertas</h2><span class="contador" id="nSafras">0</span></div><div id="listaSafras" class="linhas"><div class="c-vazio">Nenhuma safra aberta.</div></div><a class="btn-claro" href="#/safras">Gerenciar Safras <svg class="ico mini" aria-hidden="true"><use href="#i-seta"/></svg></a></section>
   </div>
+  <section class="cartao"><div class="c-cab"><span class="c-ic cinza"><svg class="ico" aria-hidden="true"><use href="#i-historico"/></svg></span><h2>Últimas execuções</h2></div><div id="listaExecucoes" class="linhas"><div class="c-vazio">Ainda não há execuções registradas.</div></div><a class="btn-claro" href="#/aplicacoes">Ver histórico de aplicações <svg class="ico mini" aria-hidden="true"><use href="#i-seta"/></svg></a></section>
   <section class="cartao"><div class="c-cab"><span class="c-ic cinza"><svg class="ico" aria-hidden="true"><use href="#i-talhao"/></svg></span><div><h2>Cadastros</h2><p class="sub" style="margin:0">Seus talhões, produtos e medidas</p></div></div>
     <div class="faixa-num">
       <a class="num-cel" href="#/talhoes"><b id="nTalhoes">-</b><span>Talhões</span></a>
@@ -60,8 +67,7 @@
       <a class="num-cel" href="#/medidas"><b id="nMedidas">-</b><span>Medidas</span></a>
     </div>
   </section>
-  <div class="rodape-faixa"><i class="ponto" id="pontoCopia"></i><span id="faixaCopia">Cópia de segurança: carregando...</span><a href="#/historico">Ver histórico <svg class="ico mini" aria-hidden="true"><use href="#i-seta"/></svg></a></div>
-  <p class="sub" id="versao" style="margin:12px 0 4px"></p>
+  <div class="rodape-faixa"><i class="ponto" id="pontoCopia"></i><span id="faixaCopia">Cópia de segurança: carregando...</span><a href="#/configuracoes">Cópia e histórico <svg class="ico mini" aria-hidden="true"><use href="#i-seta"/></svg></a></div>
 </div>
 <div class="tela" data-tela="fichas" hidden>
   <nav class="migalha" aria-label="Onde estou"><a href="#/inicio">Início</a><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg><b>Fichas</b></nav>
@@ -93,13 +99,24 @@
 </div>
 <div class="tela" data-tela="aplicar" hidden>
   <nav class="migalha" aria-label="Onde estou"><a href="#/inicio">Início</a><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg><b>Aplicar</b></nav>
-  <header class="cab-tela"><div><h1>Aplicar</h1><p class="sub">Registrar a execução das fichas no campo.</p></div></header>
-  <section><div class="vazio"><span class="etiqueta aviso">EM BREVE</span><p>Esta tela ainda não foi feita. Ela chega nos próximos lotes.</p><a class="atalho" href="#/inicio" style="min-height:48px;text-align:center">Voltar ao Início</a></div></section>
+  <header class="cab-tela"><div><p class="chips-linha"><span class="selo cinza">BAIXA OPERACIONAL</span></p><h1>Registrar execução</h1><p class="sub">Dê baixa nos insumos aplicados em campo: escolha a ficha (ou digite o código 0001-S01), a data, os hectares tratados, a quantidade real e o responsável. Pode ser em etapas. O estoque cai aqui.</p></div></header>
+  <section>
+    <div id="telaAplicar"></div>
+  </section>
 </div>
 <div class="tela" data-tela="galpao" hidden>
   <nav class="migalha" aria-label="Onde estou"><a href="#/inicio">Início</a><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg><b>Galpão</b></nav>
-  <header class="cab-tela"><div><h1>Galpão</h1><p class="sub">Estoque, entradas e saídas.</p></div></header>
-  <section><div class="vazio"><span class="etiqueta aviso">EM BREVE</span><p>Esta tela ainda não foi feita. Ela chega nos próximos lotes.</p><a class="atalho" href="#/inicio" style="min-height:48px;text-align:center">Voltar ao Início</a></div></section>
+  <header class="cab-tela"><div><h1>Galpão — estoque de insumos</h1><p class="sub">Saldo de cada produto (saldo inicial + movimentos confirmados; nunca digitado), alertas de estoque mínimo, entradas, ajustes e estornos. Nada é apagado: o estorno cria um movimento inverso com motivo.</p></div><div class="cab-acoes"><button type="button" class="btn-topo" data-aciona="telaGalpao" hidden><svg class="ico" aria-hidden="true"><use href="#i-mais"/></svg>Lançar entrada</button></div></header>
+  <section>
+    <div id="telaGalpao"></div>
+  </section>
+</div>
+<div class="tela" data-tela="tratamento" hidden>
+  <nav class="migalha" aria-label="Onde estou"><a href="#/inicio">Início</a><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg><a href="#/galpao">Galpão</a><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg><b>Tratamento de sementes</b></nav>
+  <header class="cab-tela"><div><h1>Tratamento de sementes on farm</h1><p class="sub">Trate a semente na fazenda pela receita: a semente base e os produtos da receita saem do estoque e a semente tratada entra, tudo de uma vez. Para desfazer, só "Estornar tratamento" com motivo.</p></div><div class="cab-acoes"><button type="button" class="btn-topo" data-aciona="telaTratamento" hidden><svg class="ico" aria-hidden="true"><use href="#i-mais"/></svg>Registrar tratamento</button></div></header>
+  <section>
+    <div id="telaTratamento"></div>
+  </section>
 </div>
 <div class="tela" data-tela="mais" hidden>
   <header class="cab-tela"><div><h1>Mais</h1><p class="sub">Todas as telas do app.</p></div></header>
@@ -112,6 +129,17 @@
     <a href="#/fichas"><svg class="ico" aria-hidden="true"><use href="#i-prancheta"/></svg><span>Fichas</span><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg></a>
     <a href="#/safras"><svg class="ico" aria-hidden="true"><use href="#i-safra"/></svg><span>Safras</span><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg></a>
   </div>
+  <h2 class="grupo">Galpão</h2>
+  <div class="lista-links">
+    <a href="#/aplicar"><svg class="ico" aria-hidden="true"><use href="#i-exec"/></svg><span>Aplicar (execução)</span><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg></a>
+    <a href="#/galpao"><svg class="ico" aria-hidden="true"><use href="#i-galpao"/></svg><span>Estoque</span><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg></a>
+    <a href="#/tratamento"><svg class="ico" aria-hidden="true"><use href="#i-semente"/></svg><span>Tratamento de sementes</span><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg></a>
+  </div>
+  <h2 class="grupo">Consultas</h2>
+  <div class="lista-links">
+    <a href="#/aplicacoes"><svg class="ico" aria-hidden="true"><use href="#i-historico"/></svg><span>Histórico de aplicações</span><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg></a>
+    <a href="#/painel"><svg class="ico" aria-hidden="true"><use href="#i-safra"/></svg><span>Painel da safra</span><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg></a>
+  </div>
   <h2 class="grupo">Cadastros</h2>
   <div class="lista-links">
     <a href="#/talhoes"><svg class="ico" aria-hidden="true"><use href="#i-talhao"/></svg><span>Talhões</span><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg></a>
@@ -122,10 +150,8 @@
   </div>
   <h2 class="grupo">Sistema</h2>
   <div class="lista-links">
-    <a href="#/importar"><svg class="ico" aria-hidden="true"><use href="#i-baixar"/></svg><span>Importar planilha</span><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg></a>
-    <a href="#/banco"><svg class="ico" aria-hidden="true"><use href="#i-nuvem"/></svg><span>Banco / Drive</span><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg></a>
-    <a href="#/historico"><svg class="ico" aria-hidden="true"><use href="#i-historico"/></svg><span>Histórico de mudanças</span><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg></a>
-    <a href="#/consulta"><svg class="ico" aria-hidden="true"><use href="#i-busca"/></svg><span>Consulta</span><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg></a>
+    <a href="#/configuracoes"><svg class="ico" aria-hidden="true"><use href="#i-nuvem"/></svg><span>Configurações</span><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg></a>
+    <a href="#/consulta"><svg class="ico" aria-hidden="true"><use href="#i-busca"/></svg><span>Consulta dos dados</span><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg></a>
   </div>
 </div>
 <div class="tela" data-tela="talhoes" hidden>
@@ -154,21 +180,29 @@
     <div id="telaMedidas"></div>
   </section>
 </div>
-<div class="tela" data-tela="importar" hidden>
-  <nav class="migalha" aria-label="Onde estou"><a href="#/inicio">Início</a><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg><b>Importar planilha</b></nav>
-  <header class="cab-tela"><div><h1>Importar planilha</h1><p class="sub">Traz os dados da planilha Excel (.xlsm) para o app. Antes de trocar dados, o app guarda uma cópia de segurança.</p></div></header>
+<div class="tela" data-tela="aplicacoes" hidden>
+  <nav class="migalha" aria-label="Onde estou"><a href="#/inicio">Início</a><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg><b>Histórico de aplicações</b></nav>
+  <header class="cab-tela"><div><h1>Histórico de aplicações</h1><p class="sub">O que já foi aplicado em campo: uma linha por ficha, área e produto, só de execução confirmada. Filtre por safra, área, produto e período. Só leitura.</p></div></header>
   <section>
-    <button id="btnImportarXlsm">Importar planilha Excel (.xlsm)</button>
-    <input type="file" id="arquivoXlsm" accept=".xlsm,.xlsx" hidden>
-    <div id="relatorio" style="margin-top:8px"></div>
-    <button class="sec" id="btnAbrirDb">Abrir banco do computador (.db)</button>
-    <input type="file" id="arquivoDb" accept=".db,.sqlite,.sqlite3,application/octet-stream" hidden>
-    <button class="sec" id="btnNovoVazio">Criar banco vazio (só o esquema)</button>
+    <div id="telaAplicacoes"></div>
   </section>
 </div>
-<div class="tela" data-tela="banco" hidden>
-  <nav class="migalha" aria-label="Onde estou"><a href="#/inicio">Início</a><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg><b>Banco / Drive</b></nav>
-  <header class="cab-tela"><div><h1>Banco / Drive</h1><p class="sub">Este aparelho, conta Google, arquivos no Drive e banco local.</p></div></header>
+<div class="tela" data-tela="painel" hidden>
+  <nav class="migalha" aria-label="Onde estou"><a href="#/inicio">Início</a><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg><b>Painel da safra</b></nav>
+  <header class="cab-tela"><div><h1>Painel da safra</h1><p class="sub">Quanto de cada produto foi aplicado em cada safra, com hectares, tabela e gráfico juntos. Só leitura; o botão Atualizar inclui a execução mais nova.</p></div></header>
+  <section>
+    <div id="telaPainel"></div>
+  </section>
+</div>
+<div class="tela" data-tela="configuracoes" hidden>
+  <nav class="migalha" aria-label="Onde estou"><a href="#/inicio">Início</a><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg><b>Configurações</b></nav>
+  <header class="cab-tela"><div><h1>Configurações</h1><p class="sub">Cópia de segurança, histórico de mudanças, Google Drive, importar planilha e versão do app, tudo num lugar só. Nada aqui muda seus dados sem a sua conferência.</p></div></header>
+  <h2 class="grupo" id="cfg-copia">Cópia de segurança e histórico de mudanças</h2>
+  <p class="sub">O que mudou, quando, por quem e por quê, agrupado pela cópia de segurança. O app guarda sozinho 1 cópia por dia (antes da 1ª gravação) e uma antes de importar planilha; ficam as 7 últimas, e com login vão também para o Drive. Restaurar uma cópia não apaga nada: o banco de agora vira outra cópia.</p>
+<section>
+    <div id="telaHistorico"></div>
+  </section>
+  <h2 class="grupo" id="cfg-drive">Google Drive e banco neste aparelho</h2>
   <section class="cartao drive">
     <div class="c-cab"><span class="c-ic azul"><svg class="ico" aria-hidden="true"><use href="#i-nuvem"/></svg></span><div><h2>Google Drive</h2><p class="sub" style="margin:0">Pasta do app com o banco e as cópias de segurança</p></div><span class="selo" id="chipDrive">SEM LOGIN</span></div>
     <div class="tiles">
@@ -213,13 +247,18 @@
     <ol id="log"></ol>
   </section>
   </div>
-</div>
-<div class="tela" data-tela="historico" hidden>
-  <nav class="migalha" aria-label="Onde estou"><a href="#/inicio">Início</a><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg><b>Histórico de mudanças e cópias de segurança</b></nav>
-  <header class="cab-tela"><div><h1>Histórico de mudanças e cópias de segurança</h1><p class="sub">O que mudou, quando, por quem e por quê, agrupado pela cópia de segurança. O app guarda sozinho 1 cópia por dia (antes da 1ª gravação) e uma antes de importar planilha; ficam as 7 últimas, e com login vão também para o Drive. Restaurar uma cópia não apaga nada: o banco de agora vira outra cópia.</p></div></header>
-<section>
-    <div id="telaHistorico"></div>
+  <h2 class="grupo" id="cfg-importar">Importar planilha</h2>
+  <p class="sub">Traz os dados da planilha Excel (.xlsm) para o app. Antes de trocar dados, o app guarda uma cópia de segurança.</p>
+  <section>
+    <button id="btnImportarXlsm">Importar planilha Excel (.xlsm)</button>
+    <input type="file" id="arquivoXlsm" accept=".xlsm,.xlsx" hidden>
+    <div id="relatorio" style="margin-top:8px"></div>
+    <button class="sec" id="btnAbrirDb">Abrir banco do computador (.db)</button>
+    <input type="file" id="arquivoDb" accept=".db,.sqlite,.sqlite3,application/octet-stream" hidden>
+    <button class="sec" id="btnNovoVazio">Criar banco vazio (só o esquema)</button>
   </section>
+  <h2 class="grupo" id="cfg-versao">Versão do app</h2>
+  <p class="sub" id="versao"></p>
 </div>
 <div class="tela" data-tela="consulta" hidden>
   <nav class="migalha" aria-label="Onde estou"><a href="#/inicio">Início</a><svg class="ico mini" aria-hidden="true"><use href="#i-chev"/></svg><b>Consulta dos dados</b></nav>
@@ -244,10 +283,14 @@
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <script src="xlsm.js"></script>
 <script src="tela.js"></script>
+<script src="atualizar.js"></script>
 <script src="tela_cadastros.js"></script>
 <script src="tela_sementes.js"></script>
 <script src="tela_safras.js"></script>
 <script src="tela_fichas.js"></script>
+<script src="tela_estoque.js"></script>
+<script src="tela_tratamento.js"></script>
+<script src="tela_painel.js"></script>
 <script src="historico.js"></script>
 <script src="nav.js"></script>
 <script src="app.js"></script>

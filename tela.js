@@ -298,6 +298,7 @@
       const sem = Tela.semCopiaProxima; Tela.semCopiaProxima = null;
       const r = await raiz.appFazenda.executarComandos(cmds, sem ? Object.assign({}, opc, { semCopia: sem }) : opc);
       if (r.parouEm !== null) throw new Error(r.resultados[r.parouEm].erros.join('; '));
+      if (Tela.aoGravou) Tela.aoGravou(r); // 0.0.22 (D-079): avisa o atualizador central (atualizar.js): as outras telas se recarregam ao entrar
       return r;
     };
   }

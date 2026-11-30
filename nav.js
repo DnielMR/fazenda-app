@@ -3,15 +3,19 @@
 // 0.0.17: moldura como no Stitch (topo com data e selo de conexao, botao "Novo..." no cabecalho da tela, cartoes do Inicio e do Banco/Drive).
 (function (raiz) {
   'use strict';
-  const ROTAS = ['inicio', 'fichas', 'safras', 'aplicar', 'galpao', 'mais', 'talhoes', 'produtos', 'sementes', 'cultivares', 'medidas', 'importar', 'banco', 'historico', 'consulta'];
+  const ROTAS = ['inicio', 'fichas', 'safras', 'aplicar', 'galpao', 'tratamento', 'aplicacoes', 'painel', 'mais', 'talhoes', 'produtos', 'sementes', 'cultivares', 'medidas', 'configuracoes', 'consulta'];
+  // 0.0.21: importar planilha, Banco/Drive e historico de mudancas viraram secoes de Configuracoes; os enderecos antigos (#/banco etc.) levam a secao certa
+  const ANTIGAS = { importar: 'cfg-importar', banco: 'cfg-drive', historico: 'cfg-copia' };
   const NA_BARRA = ['inicio', 'fichas', 'aplicar', 'galpao', 'mais'];
   // telas ainda nao feitas: aparecem como "Em breve" (a rota existe, mas o index.html so mostra o aviso)
-  const BREVES = { aplicar: 1, galpao: 1 };
+  const BREVES = {};
   const $ = (id) => document.getElementById(id);
   const texto = (id, t) => { const e = $(id); if (e) e.textContent = t; };
 
+  const rotaBruta = () => String(location.hash || '').replace(/^#\/?/, '').split(/[/?]/)[0];
   function rotaAtual() {
-    const r = String(location.hash || '').replace(/^#\/?/, '').split(/[/?]/)[0];
+    const r = rotaBruta();
+    if (ANTIGAS[r]) return 'configuracoes';
     return ROTAS.indexOf(r) >= 0 ? r : 'inicio';
   }
   function mostrar() {
@@ -25,7 +29,8 @@
     const h = document.querySelector('.tela[data-tela="' + r + '"] h1');
     document.title = (h ? (h.firstChild ? h.firstChild.textContent : h.textContent).trim() + ' - ' : '') + 'Gestão Agrícola ' + ((raiz.APP_CONFIG || {}).VERSAO || '');
     sincronizarTiles();
-    window.scrollTo(0, 0);
+    const sec = ANTIGAS[rotaBruta()] && $(ANTIGAS[rotaBruta()]);
+    if (sec) sec.scrollIntoView(); else window.scrollTo(0, 0);
   }
   window.addEventListener('hashchange', mostrar);
 
@@ -69,7 +74,7 @@
   ['conta', 'sqlite', 'linhas'].forEach((id) => { const e = $(id); if (e) new MutationObserver(sincronizarTiles).observe(e, { childList: true, characterData: true, subtree: true }); });
 
   async function ler(chamar, tabela) {
-    const r = await chamar('ler', { tabela, limite: 1000, ordem: '' });
+    const r = await chamar('ler', { tabela, limite: 1000000, ordem: '' });
     return r.linhas.map((l) => { const o = {}; r.colunas.forEach((c, i) => { o[c] = l[i]; }); return o; });
   }
 
@@ -106,6 +111,39 @@
         });
       }
     } catch (e) { /* tabela ainda nao existe no banco: fica o cartao vazio */ }
+    await inicioReal(chamar);
+  }
+
+  // Inicio com numeros reais (0.0.21, fase D): fichas para executar, alertas de estoque e ultimas execucoes. So leitura; contas em regras.js (resumoInicio).
+  function linhaInicio(rota, titulo, sub, tag, aviso) {
+    const a = document.createElement('a'); a.className = 'linha'; a.href = rota;
+    const d = document.createElement('div'), b = document.createElement('b'), sm = document.createElement('small');
+    b.textContent = titulo; sm.textContent = sub; d.appendChild(b); d.appendChild(sm); a.appendChild(d);
+    if (tag) { const t = document.createElement('span'); t.className = 'tag-ativa'; if (aviso) t.style.color = 'var(--alerta)'; t.textContent = tag; a.appendChild(t); }
+    return a;
+  }
+  function preencher(id, itens, vazio) {
+    const box = $(id); if (!box) return;
+    box.innerHTML = '';
+    if (!itens.length) { const v = document.createElement('div'); v.className = 'c-vazio'; v.textContent = vazio; box.appendChild(v); return; }
+    itens.forEach((i) => box.appendChild(i));
+  }
+  async function inicioReal(chamar) {
+    try {
+      const R = await import('./regras.js');
+      const T = {};
+      for (const t of ['aplicacoes', 'aplicacao_areas', 'aplicacao_saidas', 'execucao_itens', 'mov_estoque', 'produtos']) T[t] = await ler(chamar, t);
+      const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+      const r = R.resumoInicio(T, d.toISOString().slice(0, 10));
+      const num = (n) => String(Math.round(Number(n) * 1e6) / 1e6).replace('.', ',');
+      const dBR = (s) => String(s).slice(0, 10).split('-').reverse().join('/');
+      const nf = (n) => String(n).padStart(4, '0');
+      texto('nFichas', String(r.fichas.length)); texto('nAlertas', String(r.baixos.length));
+      preencher('listaFichas', r.fichas.slice(0, 4).map((f) => linhaInicio('#/aplicar', 'Ficha ' + nf(f.numero) + ' - ' + (f.areas || 'sem área'),
+        (f.situacao === 'Parcialmente executada' ? 'Faltam ' + num(f.faltam) + ' ha' : num(f.faltam) + ' ha') + ' · safra ' + f.safra + (f.data_prevista ? ' · prevista ' + dBR(f.data_prevista) : ''), f.vencida ? 'Vencida' : (f.situacao === 'Parcialmente executada' ? 'Parcial' : 'Emitida'), f.vencida)), 'Nenhuma ficha pendente de execução.');
+      preencher('listaAlertas', r.baixos.slice(0, 4).map((p) => linhaInicio('#/galpao', p.nome + ' - ' + num(p.saldo) + ' ' + p.unidade, 'Mínimo ' + num(p.minimo) + ' ' + p.unidade, 'Abaixo do mínimo', true)), 'Nenhum alerta de estoque.');
+      preencher('listaExecucoes', r.ultimas.map((u) => linhaInicio('#/aplicacoes', dBR(u.data) + ' · ficha ' + nf(u.numero) + ' · ' + u.area_nome, u.produto_nome + ' · ' + num(u.hectares) + ' ha · ' + num(u.quantidade) + ' ' + u.unidade + ' · ' + u.responsavel, u.estornada ? 'Estoque estornado' : '', true)), 'Ainda não há execuções registradas.');
+    } catch (e) { /* banco ainda sem as tabelas da fase C: ficam os cartoes vazios */ }
   }
 
   raiz.Nav = { atualizar, mostrar, rotaAtual, BREVES };
