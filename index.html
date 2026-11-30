@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR" data-versao="0.0.10">
+<html lang="pt-BR" data-versao="0.0.16">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -9,55 +9,155 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Fazenda">
-<meta name="theme-color" content="#2f6b3a">
-<style>
-  :root { --bg:#f5f6f3; --card:#fff; --txt:#1c211d; --mut:#5b655d; --verde:#2f6b3a; --borda:#d8ddd6; --ok:#1e7a35; --err:#b3261e; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#141714; --card:#1e231f; --txt:#eef1ec; --mut:#9aa59c; --verde:#5fae6e; --borda:#333a34; --ok:#6fcf86; --err:#ff8a80; } }
-  * { box-sizing:border-box; }
-  body { margin:0; padding:16px; padding-top:calc(16px + env(safe-area-inset-top)); background:var(--bg); color:var(--txt); font:16px/1.4 -apple-system, system-ui, "Segoe UI", sans-serif; }
-  main { max-width:560px; margin:0 auto; }
-  h1 { font-size:20px; margin:0 0 4px; } p.sub { margin:0 0 16px; color:var(--mut); font-size:14px; }
-  section { background:var(--card); border:1px solid var(--borda); border-radius:12px; padding:14px; margin-bottom:12px; }
-  h2 { font-size:15px; margin:0 0 8px; color:var(--verde); }
-  dl { margin:0; display:grid; grid-template-columns:auto 1fr; gap:4px 12px; font-size:14px; } dt { color:var(--mut); } dd { margin:0; word-break:break-word; }
-  button { width:100%; min-height:48px; margin-top:8px; border:0; border-radius:10px; background:var(--verde); color:#fff; font:600 16px inherit; font-family:inherit; }
-  button.sec { background:transparent; color:var(--verde); border:1px solid var(--verde); }
-  button:disabled { opacity:.4; }
-  pre { margin:8px 0 0; font-size:13px; white-space:pre-wrap; color:var(--mut); }
-  ol { list-style:none; margin:0; padding:0; font-size:13px; } li { padding:6px 0; border-bottom:1px solid var(--borda); word-break:break-word; } li.ok { color:var(--ok); } li.erro { color:var(--err); }
-  code { font-size:12px; }
-  #aviso { position:fixed; left:12px; right:12px; top:calc(10px + env(safe-area-inset-top)); z-index:10; padding:12px 14px; border-radius:10px; font-weight:600; background:var(--verde); color:#fff; box-shadow:0 4px 16px rgba(0,0,0,.25); }
-  #aviso.erro { background:var(--err); } #aviso[hidden] { display:none; }
-  #resultado { color:var(--txt); }
-  select { width:100%; min-height:44px; padding:0 10px; font:inherit; color:var(--txt); background:var(--card); border:1px solid var(--borda); border-radius:10px; }
-  table { border-collapse:collapse; font-size:12px; white-space:nowrap; }
-  th, td { border:1px solid var(--borda); padding:4px 8px; text-align:left; max-width:240px; overflow:hidden; text-overflow:ellipsis; }
-  th { background:var(--bg); position:sticky; top:0; }
-  /* Padrao de tela (tela.js, D-059): campos, lista com busca, confirmar, mensagem final */
-  input[type=text], input[type=search], input[type=date], textarea { width:100%; min-height:44px; padding:8px 10px; font:inherit; color:var(--txt); background:var(--card); border:1px solid var(--borda); border-radius:10px; }
-  textarea { min-height:96px; resize:vertical; }
-  [aria-invalid=true] { border-color:var(--err); }
-  .form h3 { font-size:15px; margin:0 0 8px; }
-  .campo { margin:0 0 10px; } .campo label { display:block; font-size:14px; font-weight:600; margin:0 0 4px; }
-  .campo small { display:block; color:var(--mut); font-size:12px; margin-top:4px; } .erro-campo { color:var(--err); font-size:13px; margin-top:4px; }
-  ul.lista { list-style:none; margin:6px 0 0; padding:0; } ul.lista li { padding:0; border:0; }
-  button.item { display:block; text-align:left; background:transparent; color:var(--txt); border:1px solid var(--borda); min-height:44px; padding:8px 10px; margin-top:6px; font-weight:400; }
-  button.item b { display:block; font-size:15px; } button.item span { display:block; font-size:13px; color:var(--mut); }
-  .msg { margin-top:10px; padding:10px 12px; border-radius:10px; font-size:14px; border:1px solid var(--borda); }
-  .msg.ok { border-color:var(--ok); color:var(--ok); } .msg.erro { border-color:var(--err); color:var(--err); } .msg.info { color:var(--mut); }
-  .msg div { margin-top:4px; color:var(--txt); }
-  .confirmar { margin-top:10px; padding:10px 12px; border:2px solid var(--verde); border-radius:10px; font-size:14px; }
-  .confirmar ul { margin:6px 0 0; padding-left:18px; }
-</style>
+<meta name="theme-color" content="#1b5e20">
+<link rel="stylesheet" href="tema.css">
 </head>
 <body>
 <div id="aviso" role="status" hidden></div>
-<main>
-  <h1>Gestão Agrícola - teste de viabilidade</h1>
+<div class="app">
+<nav class="lateral" aria-label="Menu principal"><div class="marca">Gestão Agrícola</div>
+  <h4>Dia a Dia</h4>
+  <a href="#/inicio" data-rota="inicio"><span class="ic" aria-hidden="true">🏠</span>Início</a>
+  <h4>Planejamento</h4>
+  <a href="#/fichas" data-rota="fichas"><span class="ic" aria-hidden="true">📋</span>Fichas</a>
+  <a href="#/safras" data-rota="safras"><span class="ic" aria-hidden="true">🌱</span>Safras</a>
+  <h4>Cadastros</h4>
+  <a href="#/talhoes" data-rota="talhoes"><span class="ic" aria-hidden="true">🗺️</span>Talhões</a>
+  <a href="#/produtos" data-rota="produtos"><span class="ic" aria-hidden="true">📦</span>Produtos</a>
+  <a href="#/sementes" data-rota="sementes"><span class="ic" aria-hidden="true">🫘</span>Sementes</a>
+  <a href="#/cultivares" data-rota="cultivares"><span class="ic" aria-hidden="true">🏷️</span>Cultivares e códigos</a>
+  <a href="#/medidas" data-rota="medidas"><span class="ic" aria-hidden="true">📏</span>Medidas</a>
+  <h4>Sistema</h4>
+  <a href="#/importar" data-rota="importar"><span class="ic" aria-hidden="true">📥</span>Importar planilha</a>
+  <a href="#/banco" data-rota="banco"><span class="ic" aria-hidden="true">☁️</span>Banco / Drive</a>
+  <a href="#/historico" data-rota="historico"><span class="ic" aria-hidden="true">🕘</span>Histórico de mudanças</a>
+  <a href="#/consulta" data-rota="consulta"><span class="ic" aria-hidden="true">🔎</span>Consulta</a>
+</nav>
+<main class="conteudo" id="conteudo">
+<div class="tela" data-tela="inicio" hidden>
+  <h1>Início</h1>
+  <p class="sub" id="inicioSub">Gestão Agrícola</p>
+  <div class="faixa" id="faixaCopia">Cópia de segurança: carregando...</div>
+  <div class="grade">
+    <a class="atalho" href="#/talhoes"><span class="num" id="nTalhoes">-</span><span class="rot">Talhões</span></a>
+    <a class="atalho" href="#/produtos"><span class="num" id="nProdutos">-</span><span class="rot">Produtos</span></a>
+    <a class="atalho" href="#/medidas"><span class="num" id="nMedidas">-</span><span class="rot">Medidas</span></a>
+  </div>
+  <div class="grade">
+    <div class="atalho breve"><span class="num">Em breve</span><span class="rot">Fichas de aplicação abertas</span></div>
+    <div class="atalho breve"><span class="num">Em breve</span><span class="rot">Estoque abaixo do mínimo</span></div>
+    <a class="atalho" href="#/fichas"><span class="num" aria-hidden="true">📋</span><span class="rot">Observação de uma ficha</span></a>
+  </div>
+  <div class="grade">
+    <a class="atalho" href="#/importar"><span class="rot">Importar planilha</span></a>
+    <a class="atalho" href="#/historico"><span class="rot">Histórico de mudanças</span></a>
+    <a class="atalho" href="#/banco"><span class="rot">Banco / Drive</span></a>
+  </div>
   <p class="sub" id="versao" style="margin:0 0 4px"></p>
-  <p class="sub">Tela temporária: só prova login, Google Drive e banco no aparelho. Não é o app final.</p>
-
+</div>
+<div class="tela" data-tela="fichas" hidden>
+  <h1>Fichas</h1>
+  <p class="sub">Primeira tela no padrão que as próximas telas vão usar: escolha a ficha, edite, confira e grave.</p>
+<section>
+    <div id="telaFichas"></div>
+  </section>
+</div>
+<div class="tela" data-tela="safras" hidden>
+  <h1>Safras</h1>
+  <p class="sub">Abra a safra de cada talhão e divida a área em partes (cultivar, semente e hectares). As partes precisam somar 100% e a área toda. Só uma safra aberta por talhão. Nada é apagado: a safra é encerrada com um motivo.</p>
   <section>
+    <div id="telaSafras"></div>
+  </section>
+</div>
+<div class="tela" data-tela="sementes" hidden>
+  <h1>Sementes</h1>
+  <p class="sub">Cadastro das sementes (cultivar, código, lote, germinação, PMS) e do tratamento. A semente só entra numa safra depois do tratamento aceito. Nada é apagado: para tirar de uso, mude a situação para Inativo.</p>
+  <section>
+    <div id="telaSementes"></div>
+  </section>
+</div>
+<div class="tela" data-tela="cultivares" hidden>
+  <h1>Cultivares e códigos</h1>
+  <p class="sub">Catálogo de cultivares (Soja, Milho...) e dos códigos de fabricante de cada uma. A cultivar também nasce sozinha ao cadastrar uma semente. Nada é apagado: inative o que não usa mais.</p>
+  <section>
+    <div id="telaCultivares"></div>
+  </section>
+</div>
+<div class="tela" data-tela="aplicar" hidden>
+  <h1>Aplicar</h1>
+  <p class="sub">Registrar a execução das fichas no campo.</p>
+  <section><div class="vazio"><span class="etiqueta aviso">EM BREVE</span><p>Esta tela ainda não foi feita. Ela chega nos próximos lotes.</p><a class="atalho" href="#/inicio" style="min-height:48px;text-align:center">Voltar ao Início</a></div></section>
+</div>
+<div class="tela" data-tela="galpao" hidden>
+  <h1>Galpão</h1>
+  <p class="sub">Estoque, entradas e saídas.</p>
+  <section><div class="vazio"><span class="etiqueta aviso">EM BREVE</span><p>Esta tela ainda não foi feita. Ela chega nos próximos lotes.</p><a class="atalho" href="#/inicio" style="min-height:48px;text-align:center">Voltar ao Início</a></div></section>
+</div>
+<div class="tela" data-tela="mais" hidden>
+  <h1>Mais</h1>
+  <p class="sub">Todas as telas do app.</p>
+  <h2>Dia a Dia</h2>
+  <div class="grade">
+    <a class="atalho" href="#/inicio"><span class="rot">Início</span></a>
+  </div>
+  <h2>Planejamento</h2>
+  <div class="grade">
+    <a class="atalho" href="#/fichas"><span class="rot">Fichas</span></a>
+    <a class="atalho" href="#/safras"><span class="rot">Safras</span></a>
+  </div>
+  <h2>Cadastros</h2>
+  <div class="grade">
+    <a class="atalho" href="#/talhoes"><span class="rot">Talhões</span></a>
+    <a class="atalho" href="#/produtos"><span class="rot">Produtos</span></a>
+    <a class="atalho" href="#/sementes"><span class="rot">Sementes</span></a>
+    <a class="atalho" href="#/cultivares"><span class="rot">Cultivares e códigos</span></a>
+    <a class="atalho" href="#/medidas"><span class="rot">Medidas</span></a>
+  </div>
+  <h2>Sistema</h2>
+  <div class="grade">
+    <a class="atalho" href="#/importar"><span class="rot">Importar planilha</span></a>
+    <a class="atalho" href="#/banco"><span class="rot">Banco / Drive</span></a>
+    <a class="atalho" href="#/historico"><span class="rot">Histórico de mudanças</span></a>
+    <a class="atalho" href="#/consulta"><span class="rot">Consulta</span></a>
+  </div>
+</div>
+<div class="tela" data-tela="talhoes" hidden>
+  <h1>Talhões</h1>
+  <p class="sub">Cadastre e corrija as áreas (talhões). Nada é apagado: para tirar uma área de uso, mude a situação para Inativa.</p>
+<section>
+    <div id="telaAreas"></div>
+  </section>
+</div>
+<div class="tela" data-tela="produtos" hidden>
+  <h1>Produtos</h1>
+  <p class="sub">Insumos do estoque, com grupos e princípios ativos. Unidade e saldo inicial só mudam enquanto o produto não foi usado. Nada é apagado: para tirar de uso, mude a situação para Inativo. Sementes aparecem aqui, mas são cadastradas em Cadastros > Sementes.</p>
+<section>
+    <div id="telaProdutos"></div>
+  </section>
+</div>
+<div class="tela" data-tela="medidas" hidden>
+  <h1>Medidas</h1>
+  <p class="sub">Unidades de estoque (kg, L, sc 60 kg...) e de dose (L/ha, mL/100 kg...). Medida já usada não muda o fator: inative e crie outra. Nada é apagado.</p>
+<section>
+    <div id="telaMedidas"></div>
+  </section>
+</div>
+<div class="tela" data-tela="importar" hidden>
+  <h1>Importar planilha</h1>
+  <p class="sub">Traz os dados da planilha Excel (.xlsm) para o app. Antes de trocar dados, o app guarda uma cópia de segurança.</p>
+  <section>
+    <button id="btnImportarXlsm">Importar planilha Excel (.xlsm)</button>
+    <input type="file" id="arquivoXlsm" accept=".xlsm,.xlsx" hidden>
+    <div id="relatorio" style="margin-top:8px"></div>
+    <button class="sec" id="btnAbrirDb">Abrir banco do computador (.db)</button>
+    <input type="file" id="arquivoDb" accept=".db,.sqlite,.sqlite3,application/octet-stream" hidden>
+    <button class="sec" id="btnNovoVazio">Criar banco vazio (só o esquema)</button>
+  </section>
+</div>
+<div class="tela" data-tela="banco" hidden>
+  <h1>Banco / Drive</h1>
+  <p class="sub">Este aparelho, conta Google, arquivos no Drive e banco local.</p>
+<section>
     <h2>1. Este aparelho</h2>
     <dl>
       <dt>Instalado</dt><dd id="instalado">...</dd>
@@ -67,64 +167,64 @@
     </dl>
     <button class="sec" id="btnPersistir">Pedir armazenamento persistente</button>
   </section>
-
-  <section>
+<section>
     <h2>2. Conta Google</h2>
     <dl><dt>Conta</dt><dd id="conta">não entrou</dd></dl>
     <p class="sub" style="margin:8px 0 0">Origem a cadastrar no Google: <code id="origem"></code></p>
     <button id="btnEntrar">Entrar com o Google</button>
     <button class="sec" id="btnSair" hidden>Sair</button>
   </section>
-
-  <section>
+<section>
     <h2>3. Arquivo na pasta do app (Google Drive)</h2>
     <button id="btnTextoGravar" disabled>Gravar arquivo de teste</button>
     <button class="sec" id="btnTextoLer" disabled>Ler arquivo de teste</button>
     <pre id="resultado"></pre>
   </section>
-
   <section>
-    <h2>4. Banco SQLite neste aparelho</h2>
+    <h2>Banco SQLite neste aparelho</h2>
     <dl><dt>Motor</dt><dd id="sqlite">iniciando...</dd><dt>Conteúdo</dt><dd id="linhas">-</dd></dl>
-    <button id="btnImportarXlsm">Importar planilha Excel (.xlsm)</button>
-    <input type="file" id="arquivoXlsm" accept=".xlsm,.xlsx" hidden>
-    <div id="relatorio" style="margin-top:8px"></div>
-    <button class="sec" id="btnAbrirDb">Abrir banco do computador (.db)</button>
-    <input type="file" id="arquivoDb" accept=".db,.sqlite,.sqlite3,application/octet-stream" hidden>
-    <button class="sec" id="btnNovoVazio">Criar banco vazio (só o esquema)</button>
     <button class="sec" id="btnBancoEnviar" disabled>Enviar banco para o Drive</button>
     <button class="sec" id="btnBancoReceber" disabled>Receber banco do Drive</button>
   </section>
-
-  <section>
-    <h2>5. Consulta dos dados (só leitura)</h2>
+<section>
+    <h2>Registro do que aconteceu</h2>
+    <ol id="log"></ol>
+  </section>
+</div>
+<div class="tela" data-tela="historico" hidden>
+  <h1>Histórico de mudanças e cópias de segurança</h1>
+  <p class="sub">O que mudou, quando, por quem e por quê, agrupado pela cópia de segurança. O app guarda sozinho 1 cópia por dia (antes da 1ª gravação) e uma antes de importar planilha; ficam as 7 últimas, e com login vão também para o Drive. Restaurar uma cópia não apaga nada: o banco de agora vira outra cópia.</p>
+<section>
+    <div id="telaHistorico"></div>
+  </section>
+</div>
+<div class="tela" data-tela="consulta" hidden>
+  <h1>Consulta dos dados</h1>
+  <p class="sub">Só leitura.</p>
+<section>
     <select id="tabelas" aria-label="Tabela"></select>
     <select id="ordem" aria-label="Ordem" style="margin-top:6px"><option value="">Mostrar as primeiras 100 linhas</option><option value="desc">Mostrar as mais recentes (últimas 100)</option></select>
     <div id="grade" style="overflow-x:auto; margin-top:8px"></div>
   </section>
-
-  <section>
-    <h2>6. Observação de uma ficha</h2>
-    <p class="sub" style="margin:0 0 6px">Primeira tela no padrão que as próximas telas vão usar: escolha a ficha, edite, confira e grave.</p>
-    <div id="telaFichas"></div>
-  </section>
-
-  <section>
-    <h2>7. Áreas</h2>
-    <p class="sub" style="margin:0 0 6px">Cadastre e corrija as áreas (talhões). Nada é apagado: para tirar uma área de uso, mude a situação para Inativa.</p>
-    <div id="telaAreas"></div>
-  </section>
-
-  <section>
-    <h2>Registro do que aconteceu</h2>
-    <ol id="log"></ol>
-  </section>
+</div>
 </main>
+<nav class="barra" aria-label="Menu do celular">
+  <a href="#/inicio" data-rota="inicio"><span class="ic" aria-hidden="true">🏠</span>Início</a>
+  <a href="#/fichas" data-rota="fichas"><span class="ic" aria-hidden="true">📋</span>Fichas</a>
+  <a href="#/aplicar" data-rota="aplicar"><span class="ic" aria-hidden="true">🚜</span>Aplicar</a>
+  <a href="#/galpao" data-rota="galpao"><span class="ic" aria-hidden="true">🏚️</span>Galpão</a>
+  <a href="#/mais" data-rota="mais"><span class="ic" aria-hidden="true">☰</span>Mais</a>
+</nav>
+</div>
 <script src="config.js"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <script src="xlsm.js"></script>
 <script src="tela.js"></script>
 <script src="tela_cadastros.js"></script>
+<script src="tela_sementes.js"></script>
+<script src="tela_safras.js"></script>
+<script src="historico.js"></script>
+<script src="nav.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

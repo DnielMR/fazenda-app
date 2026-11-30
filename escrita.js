@@ -1,9 +1,9 @@
 // Motor de escrita: roda UM comando (regras.js) numa transacao SQLite tudo-ou-nada (R4), com auditoria (R5)
 // e idempotencia por idComando. Usado pelo db.worker.js (navegador) e pelos testes (Node, com adaptador de banco).
 // O banco recebido precisa ter: exec(sql | {sql, bind}), selectObjects(sql, bind), selectValue(sql, bind) (igual ao oo1 do sqlite-wasm).
-// Idempotencia SEM tabela nova: o sucesso grava na auditoria com id_evento = 'AUD-' + idComando (chave primaria):
+// Idempotencia SEM tabela nova: o sucesso grava na auditoria com id_evento = idEventoDoComando(idComando) (D-069: AUD-<32 hex>; chave primaria):
 // repetir o comando acha a linha e nao grava de novo. Falha grava outra linha de auditoria (id aleatorio) e nao trava o reenvio.
-import { COMANDOS, validarEnvelope, avaliarSafra, novoId } from './regras.js';
+import { COMANDOS, validarEnvelope, avaliarSafra, novoId, idEventoDoComando } from './regras.js';
 
 const IDENT = /^[a-z][a-z0-9_]*$/;
 const agoraLocal = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 19); };
@@ -31,6 +31,19 @@ export function conferirSafras(db, ids) {
     erros.push(...avaliarSafra({ safra: s.safra, areaNome: s.area_nome, areaHa: s.area_ha, partes }));
   }
   return erros;
+}
+
+// Safras Abertas com problema de soma: Map id_safra -> [mensagens]. A importacao (Atualizar) chama antes e depois de mesclar
+// e recusa o que ela mesma estragou (integracao 0.0.11 I-1); problema que ja existia antes nao trava a importacao.
+export function safrasComProblema(db) {
+  const r = new Map();
+  for (const s of db.selectObjects("SELECT id_safra FROM safras WHERE situacao = 'Aberta'")) { const e = conferirSafras(db, [s.id_safra]); if (e.length) r.set(s.id_safra, e); }
+  return r;
+}
+export function problemasNovosDeSafra(antes, depois) {
+  const r = [];
+  for (const [id, e] of depois) if (!antes.has(id) || antes.get(id).join('|') !== e.join('|')) r.push(...e);
+  return r;
 }
 
 // Confere as operacoes ANTES de gravar: tabela e colunas existem, valores sao texto/numero/nulo, a linha alvo existe.
@@ -91,7 +104,7 @@ export function executarComando(db, cmd, op) {
   const falha = (erros, def) => {
     try { // falha tambem fica na auditoria (R5); se ate isso falhar, a resposta ainda diz o erro
       gravarAuditoria(db, {
-        id: 'AUD-' + novoId('AUD').slice(3), quando: agora, usuario, operacao: (cmd && cmd.tipo) || 'comando inválido', entidade: (def && def.entidade) || 'Sistema',
+        id: novoId('AUD'), quando: agora, usuario, operacao: (cmd && cmd.tipo) || 'comando inválido', entidade: (def && def.entidade) || 'Sistema',
         idRegistro: idCmd, antes: null, depois: null,
         motivo: 'Comando recusado, nada foi gravado (idComando ' + idCmd + ', dispositivo ' + (cmd && cmd.dispositivo) + ', feito em ' + (cmd && cmd.quando) + ')',
         resultado: 'Erro: ' + erros.join(' | ').slice(0, 900)
@@ -102,8 +115,9 @@ export function executarComando(db, cmd, op) {
   const prob = validarEnvelope(cmd);
   if (prob.length) return falha(prob, null);
   const def = COMANDOS[cmd.tipo];
-  const idEvento = 'AUD-' + cmd.idComando;
-  if (db.selectValue('SELECT count(*) FROM auditoria WHERE id_evento = ?', [idEvento]) > 0) return { sucesso: true, repetido: true, erros: [], idComando: idCmd };
+  const idEvento = idEventoDoComando(cmd.idComando);
+  // bancos de antes da 0.0.14 guardaram 'AUD-' + idComando: o comando ja feito la tambem conta como repetido
+  if (db.selectValue('SELECT count(*) FROM auditoria WHERE id_evento IN (?, ?)', [idEvento, 'AUD-' + cmd.idComando]) > 0) return { sucesso: true, repetido: true, erros: [], idComando: idCmd };
   let plano;
   try {
     const ler = fabricaLer(db); // 1) validar tudo ANTES de gravar (so leitura)

@@ -1,7 +1,9 @@
 // Banco SQLite no aparelho (worker). Guarda em OPFS com o modo "sahpool"
 // (nao exige cabecalhos especiais do servidor; funciona no Safari 16.4+).
 import sqlite3InitModule from './lib/sqlite3.mjs';
-import { executarComando, conferirSafras } from './escrita.js';
+import { executarComando, conferirSafras, safrasComProblema, problemasNovosDeSafra, fabricaLer } from './escrita.js';
+import { conferirUnidadeEstoque, opcoesUnidadeEstoque, rotuloParteSafra, conferirJuncaoProdutos, textosDoProduto, chaveNome, vinculosNaMescla,
+  textoPrecisaRefazer, RELACOES_PRODUTO, precisaCopiaDoDia, copiasParaApagar, nomeCopia, MAX_COPIAS } from './regras.js';
 
 const NOME = '/fazenda.db';
 let sqlite3 = null, pool = null, db = null;
@@ -52,16 +54,23 @@ function exigirEsquema() {
 // As tabelas sao STRICT (o SQLite recusa texto em coluna numerica), mas a mensagem dele nao diz a coluna
 // nem o valor. Aqui cada linha e conferida e a mensagem diz: coluna, valor e o que esta errado.
 // Cada problema leva {ts, col, colNome, valor, kind, opcoes} para a tela oferecer a CORRECAO (campo para digitar o valor certo).
-// correcoes: { "tabela|linhaExcel|coluna": { valor } ou { diferente: true } } (nome parecido importado como outro cadastro).
+// correcoes: { "tabela|linhaExcel|coluna": { valor } ou { diferente: true } (nome parecido importado como outro cadastro)
+// ou { mesmo: true } (P-34: e o MESMO produto: a linha sai e tudo que apontava para o ID dela passa para o ID da outra) }.
 const ERRO_EXCEL = /^#(N\/D|N\/A|VALOR!|VALUE!|REF!|DIV\/0!|NOME\?|NAME\?|NUM!|NULL!|NULO!)/i;
 const ISO = /^\d{4}-\d{2}-\d{2}/;
-function contextoPlanilha(dados, esquema, siglasExtra, correcoes) {
-  const med = new Set(siglasExtra || []), nomes = new Map(), avisos = [], nomesExatos = new Map(), nomesVistos = new Map();
+// medidasExtra: medidas ja no banco (objetos); as da planilha entram por cima (mesma sigla = a da planilha)
+function contextoPlanilha(dados, esquema, medidasExtra, correcoes) {
+  const porSigla = new Map((medidasExtra || []).map((m) => [String(m.sigla), m])), nomes = new Map(), avisos = [], nomesExatos = new Map(), nomesVistos = new Map();
   const tm = esquema.tabelas.find((t) => t.sql === 'medidas'), dm = tm && dados[tm.tabela];
-  if (dm) { const i = tm.colunas.findIndex((c) => c.sql === 'sigla'); for (const l of dm.linhas) if (l.v[i] !== null && l.v[i] !== '') med.add(String(l.v[i])); }
+  if (dm) {
+    const i = tm.colunas.findIndex((c) => c.sql === 'sigla');
+    for (const l of dm.linhas) if (l.v[i] !== null && l.v[i] !== '') { const o = {}; tm.colunas.forEach((c, j) => { o[c.sql] = l.v[j] === '' ? null : l.v[j]; }); o.sigla = String(o.sigla); porSigla.set(o.sigla, o); }
+  }
+  const medidas = [...porSigla.values()], med = new Set(porSigla.keys());
   const tp = esquema.tabelas.find((t) => t.sql === 'produtos'), dp = tp && dados[tp.tabela];
   if (dp) { const i = tp.colunas.findIndex((c) => c.sql === 'id_produto'), n = tp.colunas.findIndex((c) => c.sql === 'nome'); for (const l of dp.linhas) nomes.set(l.v[i], l.v[n]); }
-  return { med, nomes, avisos, nomesExatos, nomesVistos, corr: correcoes || {}, corrigidos: [] };
+  return { med, medidas, opcoesEstoque: opcoesUnidadeEstoque(medidas), nomes, avisos, nomesExatos, nomesVistos, corr: correcoes || {}, corrigidos: [],
+    prontas: new Map(), juncao: {}, juntados: [], relVistas: new Map() }; // P-34: linhas prontas, ID que sai -> ID que fica
 }
 // Mensagem do SQLite em portugues simples (diz a coluna; o valor e a linha o chamador ja informa)
 function msgSql(e) {
@@ -78,12 +87,17 @@ function problemaSql(t, l, e, ctx) {
   const m = String(e.message || e); let col = null, x;
   if ((x = /failed: \w+\.(\w+)/.exec(m))) col = x[1]; else if ((x = /CHECK constraint failed: \(?(\w+)/.exec(m))) col = x[1];
   const i = col ? t.colunas.findIndex((c) => c.sql === col) : -1, c = i >= 0 ? t.colunas[i] : null;
-  return { msg: msgSql(e), col: c && c.sql, colNome: c && c.coluna, valor: c ? l.v[i] : null, kind: 'sql', opcoes: c && (c.unidade ? [...ctx.med].sort() : c.dominio) };
+  return { msg: msgSql(e), col: c && c.sql, colNome: c && c.coluna, valor: c ? l.v[i] : null, kind: 'sql', opcoes: c && (c.unidade ? ctx.opcoesEstoque : c.dominio) };
 }
-const detalhe = (t, p) => ({ ts: t.sql, col: p.col || null, colNome: p.colNome || null, valor: p.valor === undefined ? null : p.valor, kind: p.kind || null, opcoes: p.opcoes || null });
+const detalhe = (t, p) => ({ ts: t.sql, col: p.col || null, colNome: p.colNome || null, valor: p.valor === undefined ? null : p.valor, kind: p.kind || null, opcoes: p.opcoes || null, soMesmo: !!p.soMesmo });
 // devolve { v: valores prontos para gravar, msg: motivo da recusa ou null (+ detalhes do problema) }
 function preparar(t, l, ctx) {
   const v = l.v.map((x) => (x === '' ? null : x));
+  let reescrita = false, juntarCom = null;
+  t.colunas.forEach((c, i) => { // P-34: ligacao para um produto juntado passa para o ID que ficou
+    const m = c.ref && ctx.juncao[c.ref];
+    if (m && v[i] !== null && m.has(v[i])) { v[i] = m.get(v[i]); reescrita = true; }
+  });
   for (let i = 0; i < t.colunas.length; i++) {
     const c = t.colunas[i];
     const cr = ctx.corr[t.sql + '|' + l.r + '|' + c.sql];
@@ -99,14 +113,18 @@ function preparar(t, l, ctx) {
       if (ERRO_EXCEL.test(x)) return nao('erro_excel', 'é um erro de fórmula do Excel (corrija a célula na planilha ou digite o valor certo aqui)');
       if (c.nome_unico) {
         x = x.trim(); v[i] = x === '' ? null : x; if (x === '') continue; // I11: espaco nas pontas nao conta
-        const exato = t.sql + '|' + c.sql + '|' + x.toLowerCase(), ka = t.sql + '|' + c.sql + '|' + semAcento(x);
+        // parecido = mesma chave do app (chaveNome: sem maiuscula, acento nem espaco); exato = o que o SQLite (NOCASE) nao aceita duas vezes
+        const exato = t.sql + '|' + c.sql + '|' + x.toLowerCase(), ka = t.sql + '|' + c.sql + '|' + chaveNome(x);
         const antesE = ctx.nomesExatos.get(exato), antesA = ctx.nomesVistos.get(ka);
         if (antesE === undefined) ctx.nomesExatos.set(exato, l.r);
         if (antesA === undefined) ctx.nomesVistos.set(ka, l.r);
-        if (antesE !== undefined && antesE !== l.r) return nao('repetido', 'e o mesmo nome da linha ' + antesE + ' (sem diferenciar maiuscula e espacos); digite outro nome');
         if (antesA !== undefined && antesA !== l.r) {
-          if (cr && cr.diferente) ctx.corrigidos.push({ tabela: t.sql, linha: l.r, id: v[0], col: c.sql, antes: x, depois: x, diferente: true, parecido: antesA });
-          else return nao('parecido', 'tem nome parecido com o da linha ' + antesA + ' (só muda o acento). É o mesmo produto ou outro diferente?');
+          const igual = antesE !== undefined && antesE !== l.r; // so muda maiuscula: o banco nao aceita os dois (so juntar ou renomear)
+          if (cr && cr.mesmo && t.sql === 'produtos') juntarCom = { linha: antesA, col: c.sql, nome: x }; // confere depois de ler a linha toda
+          else if (cr && cr.diferente && !igual) ctx.corrigidos.push({ tabela: t.sql, linha: l.r, id: v[0], col: c.sql, antes: x, depois: x, diferente: true, parecido: antesA });
+          else if (igual && t.sql !== 'produtos') return nao('repetido', 'é o mesmo nome da linha ' + antesE + ' (sem diferenciar maiúscula e espaços); digite outro nome');
+          else if (igual) return Object.assign(nao('parecido', 'é o mesmo nome da linha ' + antesA + ' (só muda maiúscula ou espaço). Se for o MESMO produto, junte os dois; se for outro, digite outro nome.'), { soMesmo: true }); // J-2
+          else return nao('parecido', 'tem nome parecido com o da linha ' + antesA + ' (só muda acento ou espaço). É o mesmo ' + (t.sql === 'produtos' ? 'produto' : 'cadastro') + ' ou outro diferente?');
         }
       }
     }
@@ -127,9 +145,42 @@ function preparar(t, l, ctx) {
     } else if (c.tipo === 'enum' && c.dominio && !c.dominio.includes(String(x))) {
       return nao('enum', 'está fora das opções permitidas', c.dominio);
     }
-    if (c.unidade && !ctx.med.has(String(x))) return nao('unidade', 'não é uma unidade cadastrada em Medidas (sigla exata, como em kg, L, sc 60 kg)', [...ctx.med].sort());
+    if (c.unidade) { const pu = conferirUnidadeEstoque(x, ctx.medidas); if (pu) return nao('unidade', pu, ctx.opcoesEstoque); } // unidade de estoque: so Quantidade (I-2)
   }
+  if (juntarCom) return juntarLinha(t, l, v, juntarCom, ctx);
+  if (t.classe === 'relacao') { // depois de juntar produtos, o mesmo par pode aparecer duas vezes: fica um so
+    const k = t.sql + '|' + JSON.stringify(v), antes = ctx.relVistas.get(k);
+    ctx.relVistas.set(k, !!(antes || reescrita));
+    if (antes !== undefined && (antes || reescrita)) return { v, msg: null, pular: true };
+  }
+  ctx.prontas.set(t.sql + '|' + l.r, v);
   return { v, msg: null };
+}
+// P-34: o usuario disse que esta linha e o MESMO produto da linha j.linha. A linha sai (nao e gravada); o ID dela passa a
+// apontar para o ID da outra em todas as tabelas lidas depois (movimentos, vinculos, fichas...); o saldo inicial soma.
+function juntarLinha(t, l, v, j, ctx) {
+  const col = (vals, nome) => vals[t.colunas.findIndex((c) => c.sql === nome)];
+  const objeto = (vals) => (vals ? Object.fromEntries(t.colunas.map((c, i) => [c.sql, vals[i]])) : null);
+  const ficaV = ctx.prontas.get(t.sql + '|' + j.linha), fica = objeto(ficaV), sai = objeto(v);
+  const motivo = conferirJuncaoProdutos(fica, sai);
+  const ic = t.colunas.findIndex((c) => c.sql === j.col);
+  if (motivo) return { msg: 'coluna "' + t.colunas[ic].coluna + '": valor "' + j.nome + '" é parecido com o da linha ' + j.linha + ', mas ' + motivo, col: j.col, colNome: t.colunas[ic].coluna, valor: j.nome, kind: 'parecido' };
+  (ctx.juncao[t.sql] = ctx.juncao[t.sql] || new Map()).set(v[0], ficaV[0]);
+  const somar = (nome) => Number(col(v, nome)) || 0;
+  ctx.juntados.push({ fica: ficaV[0], sai: v[0], saldo_inicial: somar('saldo_inicial'), saldo_atual: somar('saldo_atual') });
+  ctx.corrigidos.push({ tabela: t.sql, linha: l.r, id: v[0], col: j.col, antes: j.nome, depois: fica.nome, juntado: true, parecido: j.linha, fica: ficaV[0] });
+  return { v, msg: null, pular: true };
+}
+// Depois de gravar as linhas: o produto que ficou recebe o saldo do que saiu e o texto de grupo/principio e refeito pela
+// rotina unica (C8), porque agora tem os vinculos dos dois.
+function aplicarJuncoes(conn, ctx) {
+  if (!ctx.juntados.length) return;
+  const ler = fabricaLer(conn);
+  for (const j of ctx.juntados) {
+    conn.exec({ sql: 'UPDATE produtos SET saldo_inicial = saldo_inicial + ?, saldo_atual = saldo_atual + ? WHERE id_produto = ?', bind: [j.saldo_inicial, j.saldo_atual, j.fica] });
+    const tx = textosDoProduto(j.fica, ler);
+    conn.exec({ sql: 'UPDATE produtos SET grupo = ?, principios_ativos = ? WHERE id_produto = ?', bind: [tx.grupo, tx.principios_ativos, j.fica] });
+  }
 }
 
 // ---------- Atualizar (mesclar) com planilha: comparar e decidir (D-050) ----------
@@ -160,7 +211,7 @@ function carregarTmp(dados, esquema, sql, correcoes) {
   tmp.exec('PRAGMA foreign_keys=OFF');
   tmp.exec(sql);
   const invalidas = [];
-  const ctx = contextoPlanilha(dados, esquema, db.selectValues('SELECT sigla FROM medidas'), correcoes);
+  const ctx = contextoPlanilha(dados, esquema, db.selectObjects('SELECT * FROM medidas'), correcoes);
   nomesProd = ctx.nomes; avisosTmp = ctx.avisos; corrigidosTmp = ctx.corrigidos;
   for (const t of esquema.tabelas) {
     const d = dados[t.tabela]; if (!d || !d.linhas.length) continue;
@@ -171,6 +222,7 @@ function carregarTmp(dados, esquema, sql, correcoes) {
         try {
           const p = preparar(t, l, ctx);
           if (p.msg) { invalidas.push(Object.assign({ tabela: t.sql, linha: l.r, msg: p.msg }, detalhe(t, p))); continue; }
+          if (p.pular) continue; // P-34: linha juntada a outra (ou vinculo repetido depois de juntar)
           stmt.bind(p.v).step();
         }
         catch (e) { const q = problemaSql(t, l, e, ctx); invalidas.push(Object.assign({ tabela: t.sql, linha: l.r, msg: q.msg }, detalhe(t, q))); }
@@ -178,6 +230,7 @@ function carregarTmp(dados, esquema, sql, correcoes) {
       }
     } finally { stmt.finalize(); }
   }
+  aplicarJuncoes(tmp, ctx);
   return invalidas;
 }
 // Ultima movimentacao de cada lado (app e planilha usam as mesmas consultas)
@@ -221,7 +274,16 @@ function contexto(conn, tab, o) {
   return { data: dia(o.atualizado_em || o.criado_em), texto: o.atualizado_em ? 'atualizado em ' + dia(o.atualizado_em) : (o.criado_em ? 'criado em ' + dia(o.criado_em) : 'sem data') };
 }
 const comoObjeto = (cols, r) => { const o = {}; cols.forEach((c, i) => { o[c] = r[i]; }); return o; };
-function rotuloDe(o) { return o.nome || o.numero || o.id_produto || Object.values(o)[0]; }
+// Nome do registro para a tela (nunca o ID quando ha nome: parte de safra, safra, semente/produto). conn = banco do lado (app ou planilha)
+function rotuloDe(o, tab, conn) {
+  if (conn && tab === 'safra_cultivos') {
+    const s = conn.selectArrays('SELECT s.safra, a.nome FROM safras s LEFT JOIN areas a ON a.id_area = s.id_area WHERE s.id_safra = ?', [o.id_safra])[0];
+    return rotuloParteSafra(o, s && s[0], s && s[1]);
+  }
+  if (conn && tab === 'safras') { const a = conn.selectValue('SELECT nome FROM areas WHERE id_area = ?', [o.id_area]); return 'Safra ' + o.safra + (a ? ' - ' + a : ''); }
+  if (conn && !o.nome && o.id_produto) { const n = conn.selectValue('SELECT nome FROM produtos WHERE id_produto = ?', [o.id_produto]); if (n) return n; }
+  return o.nome || o.numero || o.id_produto || Object.values(o)[0];
+}
 const pad4 = (n) => String(n).padStart(4, '0');
 
 function comparar(dados, esquema, sql, correcoes) {
@@ -285,7 +347,7 @@ function montar(t, cols, id, tipo, campos, exApp, nova) {
   const oa = comoObjeto(cols, exApp), on = comoObjeto(cols, nova);
   const ca = contexto(db, t.sql, oa), cn = contexto(tmp, t.sql, on);
   return {
-    id, tabela: t.sql, tipo, rotulo: String(rotuloDe(on)), rotuloApp: String(rotuloDe(oa)),
+    id, tabela: t.sql, tipo, rotulo: String(rotuloDe(on, t.sql, tmp)), rotuloApp: String(rotuloDe(oa, t.sql, db)),
     campos: campos.slice(0, 12), totalCampos: campos.length,
     app: ca, nova: cn,
     sugestao: cn.data && (!ca.data || cn.data > ca.data) ? 'planilha' : 'app',
@@ -327,6 +389,16 @@ function mesclar(decisoes, parcial, arquivo, usuario) {
     if (!mudou) break;
   }
   const hoje = (() => { const d = new Date(); return String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear(); })();
+  // J-1: produto que ja existe no app -> decisao dele ('app' = nao mexe nos vinculos; 'planilha' = vinculos viram os da planilha).
+  // Chave = ID do produto no APP (depois do alias de nome). Produto igual conta como 'app'.
+  const decProd = new Map();
+  for (const [k, v] of plano.produtos || []) {
+    if (v.acao === 'igual') decProd.set(JSON.parse(k)[0], 'app');
+    else if (v.acao === 'conflito' && decisoes[v.id] !== 'novo') decProd.set(JSON.parse(v.chaveApp)[0], decisoes[v.id] === 'planilha' ? 'planilha' : 'app');
+  }
+  const relProd = Object.fromEntries(Object.values(RELACOES_PRODUTO).map((d) => [d.rel, d]));
+  const prodTocados = new Set();
+  const safrasAntes = safrasComProblema(db); // I-1: so recusa o que esta atualizacao estragar
   db.exec('BEGIN');
   for (const t of esqAtual.tabelas) {
     const cols = t.colunas.map((c) => c.sql), lista = cols.join(',');
@@ -353,6 +425,9 @@ function mesclar(decisoes, parcial, arquivo, usuario) {
           rr[iObs] = rr[iObs] ? rr[iObs] + ' ' + nota : nota;
         }
       }
+      const rel = relProd[t.sql], idpRel = rel ? rr[cols.indexOf('id_produto')] : null;
+      if (rel && pl.acao === 'inserir' && decProd.get(idpRel) === 'app') { c0.mantidos++; continue; } // J-1: vinculo segue "manter o do app"
+      if (rel && pl.acao === 'inserir') prodTocados.add(idpRel);
       try {
         if (pl.acao === 'igual') { c0.iguais++; continue; }
         if (pl.acao === 'bloqueado') { c0.bloqueados++; descartar(t.sql, 'não importado: ' + pl.motivo); continue; }
@@ -375,7 +450,32 @@ function mesclar(decisoes, parcial, arquivo, usuario) {
         if (parcial) descartar(t.sql, m); else erro(t.sql, m);
       }
     }
+    const rel = relProd[t.sql];
+    if (rel) { // J-1: produto com "usar o da planilha": os vinculos do app que a planilha nao tem saem (os novos ja entraram acima)
+      const daPlanilha = new Map();
+      for (const r of tmp.selectArrays('SELECT id_produto, ' + rel.id + ' FROM ' + t.sql)) {
+        const idp = alias.produtos && alias.produtos.has(r[0]) ? alias.produtos.get(r[0]) : r[0];
+        const idc = alias[rel.cat] && alias[rel.cat].has(r[1]) ? alias[rel.cat].get(r[1]) : r[1];
+        (daPlanilha.get(idp) || daPlanilha.set(idp, new Set()).get(idp)).add(idc);
+      }
+      for (const [idp, dec] of decProd) {
+        if (dec !== 'planilha') continue;
+        const doApp = db.selectValues('SELECT ' + rel.id + ' FROM ' + t.sql + ' WHERE id_produto = ?', [idp]);
+        const { apagar } = vinculosNaMescla('planilha', doApp, [...(daPlanilha.get(idp) || [])]);
+        for (const idc of apagar) { db.exec({ sql: 'DELETE FROM ' + t.sql + ' WHERE id_produto = ? AND ' + rel.id + ' = ?', bind: [idp, idc] }); c0.atualizados++; }
+        if (apagar.length) eventos.push({ op: 'Importacao - vinculo retirado', ent: 'Produto', id: idp, antes: apagar.length + ' ' + (apagar.length === 1 ? rel.um : rel.varios) + ' do app', depois: 'retirado(s): a planilha não tem', motivo: 'Escolha do usuário (usar a planilha) na importação de "' + arquivo + '"' });
+        prodTocados.add(idp);
+      }
+    }
     contagem.push(c0);
+  }
+  // J-1/C8: texto grupo/principios dos produtos tocados refeito pela rotina unica, se o conjunto de nomes mudou
+  const lerM = fabricaLer(db);
+  for (const idp of prodTocados) {
+    const p = db.selectObjects('SELECT grupo, principios_ativos FROM produtos WHERE id_produto = ?', [idp])[0];
+    if (!p) continue;
+    const tx = textosDoProduto(idp, lerM);
+    if (textoPrecisaRefazer(p.grupo, tx.grupo) || textoPrecisaRefazer(p.principios_ativos, tx.principios_ativos)) db.exec({ sql: 'UPDATE produtos SET grupo = ?, principios_ativos = ? WHERE id_produto = ?', bind: [tx.grupo, tx.principios_ativos, idp] });
   }
   // estoque: saldo = saldo inicial + movimentos confirmados (regra do esquema); recalcula e avisa o que mudou
   const antesSaldo = new Map(db.selectArrays('SELECT id_produto, nome, saldo_atual FROM produtos').map((r) => [r[0], r]));
@@ -403,6 +503,10 @@ function mesclar(decisoes, parcial, arquivo, usuario) {
       if (!parcial) break;
     }
   }
+  if (!erros.length) { // I-1: area e partes da safra Aberta tem de continuar batendo (antes do COMMIT)
+    const ps = problemasNovosDeSafra(safrasAntes, safrasComProblema(db));
+    if (ps.length) erro('safra_cultivos', 'A área e as partes da safra discordam depois desta atualização: ' + ps.join(' ') + ' Nas duplicidades, escolha o mesmo lado (planilha ou app) para a área e para as partes da safra dela. Nada foi gravado.');
+  }
   if (!erros.length) {
     // auditoria (somente inclusao): decisao sobre cada ficha, cada registro atualizado pela planilha e o resumo da importacao
     const resumoDep = () => contagem.filter((c) => c.descartados).map((c) => c.descartados + ' em ' + c.tabela).join(', ');
@@ -427,9 +531,11 @@ function mesclar(decisoes, parcial, arquivo, usuario) {
 // auditoria das correcoes digitadas pelo usuario (valor antigo e novo) e dos nomes parecidos importados como diferentes
 function eventosCorrecoes(lista, arquivo) {
   return lista.slice(0, 100).map((c) => ({
-    op: c.diferente ? 'Importacao - nome parecido importado como diferente' : 'Importacao - valor corrigido', ent: ENTIDADE[c.tabela] || 'Sistema', id: c.id === null || c.id === undefined ? null : String(c.id),
-    antes: c.diferente ? c.col + '="' + c.antes + '" (parecido com o da linha ' + c.parecido + ')' : c.col + '=' + (c.antes === null ? 'vazio' : c.antes) + ' (linha ' + c.linha + ' do Excel)',
-    depois: c.diferente ? 'importado como cadastro diferente' : c.col + '=' + (c.depois === null ? 'vazio' : c.depois),
+    op: c.juntado ? 'Importacao - mesmo produto juntado' : c.diferente ? 'Importacao - nome parecido importado como diferente' : 'Importacao - valor corrigido', ent: ENTIDADE[c.tabela] || 'Sistema', id: c.juntado ? String(c.fica) : c.id === null || c.id === undefined ? null : String(c.id), // juntado: o registro e o produto que ficou
+    antes: c.juntado ? 'linha ' + c.linha + ' do Excel: "' + c.antes + '" (ID ' + c.id + ') e linha ' + c.parecido + ': "' + c.depois + '" (ID ' + c.fica + ')'
+      : c.diferente ? c.col + '="' + c.antes + '" (parecido com o da linha ' + c.parecido + ')' : c.col + '=' + (c.antes === null ? 'vazio' : c.antes) + ' (linha ' + c.linha + ' do Excel)',
+    depois: c.juntado ? 'um só produto "' + c.depois + '" (ID ' + c.fica + '): as ligações do ID ' + c.id + ' passaram para ele e o saldo inicial foi somado'
+      : c.diferente ? 'importado como cadastro diferente' : c.col + '=' + (c.depois === null ? 'vazio' : c.depois),
     motivo: 'Correção feita pelo usuário na tela de importação de "' + arquivo + '" (a planilha original não foi alterada)'
   }));
 }
@@ -441,8 +547,80 @@ function registrarAuditoria(operacao, entidade, idRegistro, antes, depois, motiv
   });
 }
 
+// ---------- Copias internas (D-068) ----------
+// Arquivos .db na pasta "copias" do OPFS (fora do pool do SQLite), com um indice copias.json. Ultimas MAX_COPIAS.
+const dataBRw = (q) => String(q || '-').replace(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}).*$/, '$3/$2/$1 $4:$5');
+const agoraLocalW = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 19); };
+async function pastaCopias() { return (await navigator.storage.getDirectory()).getDirectoryHandle('copias', { create: true }); }
+async function lerIndice(dir) {
+  try { return JSON.parse(await (await (await dir.getFileHandle('copias.json')).getFile()).text()); } catch (e) { return []; }
+}
+async function gravarArquivo(dir, nome, bytes) { // sync access handle: funciona em worker no Chrome e no Safari 15.2+
+  const a = await (await dir.getFileHandle(nome, { create: true })).createSyncAccessHandle();
+  try { a.truncate(0); a.write(bytes, { at: 0 }); a.flush(); } finally { a.close(); }
+}
+const gravarIndice = (dir, idx) => gravarArquivo(dir, 'copias.json', new TextEncoder().encode(JSON.stringify(idx)));
+async function lerArquivo(dir, nome) { return new Uint8Array(await (await (await dir.getFileHandle(nome)).getFile()).arrayBuffer()); }
+function situacaoAuditoria() {
+  try { const r = db.selectArrays('SELECT count(*), max(quando) FROM auditoria')[0]; return { n: r[0], ultima: r[1] }; } catch (e) { return { n: 0, ultima: null }; }
+}
+// tipo 'diaria' so grava se ainda nao houver copia do dia; 'risco' sempre. Devolve {criada, copia, apagadas}
+// opc.podar=false: nao apaga nenhuma agora (restauracao poda so depois da troca dar certo, M1); opc.poupar: arquivo que nunca sai
+async function podarCopias(poupar) {
+  const dir = await pastaCopias(), idx = await lerIndice(dir);
+  const apagar = copiasParaApagar(idx, MAX_COPIAS, poupar);
+  for (const c of apagar) { try { await dir.removeEntry(c.arquivo); } catch (e) { /* ja nao existe */ } }
+  if (apagar.length) await gravarIndice(dir, idx.filter((c) => !apagar.includes(c)));
+  return apagar.length;
+}
+async function fazerCopia(tipo, motivo, opc) {
+  if (!listaTabelas().length) return { criada: false, motivo: 'banco vazio' };
+  const dir = await pastaCopias(), idx = await lerIndice(dir), agora = agoraLocalW();
+  if (tipo === 'diaria' && !precisaCopiaDoDia(idx, agora)) return { criada: false, copia: idx.filter((c) => c.tipo === 'diaria').pop() };
+  let arquivo = nomeCopia(agora, tipo);
+  for (let n = 2; idx.some((c) => c.arquivo === arquivo); n++) arquivo = nomeCopia(agora, tipo).replace('.db', '_' + n + '.db');
+  const bytes = exportar(), au = situacaoAuditoria();
+  await gravarArquivo(dir, arquivo, bytes);
+  const copia = { arquivo, quando: agora, tipo, motivo: motivo || null, auditoria_n: au.n, ultima_auditoria: au.ultima, tamanho: bytes.byteLength, enviada: false };
+  idx.push(copia);
+  await gravarIndice(dir, idx);
+  const apagadas = opc && opc.podar === false ? 0 : await podarCopias(opc && opc.poupar);
+  return { criada: true, copia, apagadas };
+}
+
 const acoes = {
   iniciar,
+  fazerCopia: async ({ tipo, motivo }) => fazerCopia(tipo === 'risco' ? 'risco' : 'diaria', motivo),
+  // M2: a copia do dia falhou e a pessoa escolheu gravar mesmo assim (confirmacao na tela): fica na auditoria
+  auditarSemCopia: async ({ erro, usuario }) => {
+    registrarAuditoria('Gravacao sem copia', 'Sistema', null, 'a cópia de segurança do dia falhou: ' + String(erro || '-').slice(0, 300),
+      'gravação feita sem a cópia do dia', 'Escolha do usuário ("Gravar mesmo assim, sem cópia hoje"). A próxima gravação tenta a cópia de novo.', usuario);
+    return true;
+  },
+  copias: async () => (await lerIndice(await pastaCopias())).slice().sort((a, b) => String(b.quando).localeCompare(String(a.quando))),
+  lerCopia: async ({ arquivo }) => { const bytes = await lerArquivo(await pastaCopias(), arquivo); return { bytes, transfer: [bytes.buffer] }; },
+  marcarEnviada: async ({ arquivo }) => {
+    const dir = await pastaCopias(), idx = await lerIndice(dir);
+    idx.forEach((c) => { if (c.arquivo === arquivo) c.enviada = true; });
+    await gravarIndice(dir, idx); return true;
+  },
+  // Restaurar = trocar o banco pela copia. Antes, o estado de agora vira uma copia de risco (nada se perde) e a restauracao
+  // entra na auditoria do banco restaurado.
+  restaurarCopia: async ({ arquivo, usuario }) => {
+    const dir = await pastaCopias(), idx = await lerIndice(dir), c = idx.find((x) => x.arquivo === arquivo);
+    if (!c) throw new Error('Cópia não encontrada neste aparelho.');
+    const bytes = await lerArquivo(dir, arquivo);
+    const antesAu = situacaoAuditoria();
+    // M1: a copia de risco nao poda nada agora; so depois da troca dar certo, e a escolhida nunca sai
+    const salva = await fazerCopia('risco', 'restaurar a cópia de ' + dataBRw(c.quando), { podar: false });
+    await substituir(bytes, exigirEsquema);
+    await podarCopias(arquivo);
+    registrarAuditoria('Restauracao de copia', 'Sistema', null,
+      'banco com ' + antesAu.n + ' registro(s) no histórico (último em ' + dataBRw(antesAu.ultima) + ')',
+      'cópia de ' + dataBRw(c.quando) + ' (' + (c.tipo === 'risco' ? 'antes de operação de risco' : 'cópia do dia') + ') restaurada',
+      'Restauração pedida pelo usuário. O banco de antes ficou guardado na cópia de ' + (salva.copia ? dataBRw(salva.copia.quando) : '-') + ' (nada foi apagado).', usuario);
+    return { tabelas: listaTabelas(), salva: salva.copia || null };
+  },
   // 1) le a planilha, compara com o banco e devolve resumo + conflitos (nada e gravado)
   comparar: async ({ dados, esquema, sql, correcoes }) => {
     for (const t of esquema.tabelas) {
@@ -546,6 +724,7 @@ const acoes = {
             try {
               const p = preparar(t, l, ctx);
               if (p.msg) { if (parcial) descartar(t.tabela, l.r, p.msg); else erro(t.tabela, l.r, p.msg, 'dado', detalhe(t, p)); continue; }
+              if (p.pular) continue; // P-34: linha juntada a outra (ou vinculo repetido depois de juntar)
               stmt.bind(p.v).step();
             }
             catch (e) {
@@ -556,6 +735,7 @@ const acoes = {
           }
         } finally { stmt.finalize(); }
       }
+      aplicarJuncoes(db, ctx);
       const cascata = {}, prodMov = new Map(), vistos = new Set();
       if (!erros.length) {
         for (let volta = 0; volta < 20; volta++) {

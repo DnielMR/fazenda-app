@@ -99,7 +99,18 @@
     return m; // frase ja vem com acento da origem; pode conter dado do usuario: nao mexer
   }
 
-  const Tela = { acentuar, semAcento, numeroFicha, codigoSaida, lerNumero, erroSimples };
+  // Revisao 0.0.14 M2: a copia de seguranca do dia falhou -> nada foi gravado. Diz o que houve e o que fazer.
+  function mensagemFalhaCopia(e) {
+    const m = String((e && e.message) || e || '');
+    const motivo = /QuotaExceeded|quota|espa[cç]o/i.test(m) ? 'acabou o espaço deste aparelho para o app.'
+      : /createSyncAccessHandle|getDirectory|SecurityError|NotAllowed|InvalidState|NoModificationAllowed|not a function|undefined/i.test(m)
+        ? 'o navegador não deixou o app guardar arquivos (pode ser janela anônima, navegador antigo ou o app aberto em outra aba).'
+        : 'o navegador recusou guardar o arquivo da cópia (detalhe técnico: ' + erroSimples(e) + ').';
+    return ['A cópia de segurança do dia não pôde ser guardada neste aparelho; por isso nada foi gravado.', 'Motivo: ' + motivo,
+      'O que fazer: libere espaço no aparelho e feche as outras abas ou janelas deste app; depois toque em Salvar de novo.',
+      'Se precisar gravar agora, use "Gravar mesmo assim, sem cópia hoje". A escolha fica no histórico, e a próxima gravação tenta a cópia de novo.'];
+  }
+  const Tela = { acentuar, semAcento, numeroFicha, codigoSaida, lerNumero, erroSimples, mensagemFalhaCopia };
 
   // ---------- Pecas de tela (so no navegador) ----------
   if (typeof document !== 'undefined') {
@@ -239,19 +250,38 @@
         ocupado = true; salvar.disabled = true; cancelar.disabled = true;
         const ok = await Tela.confirmar(zona, linhas);
         if (!ok) { ocupado = false; salvar.disabled = false; cancelar.disabled = false; return; }
+        await gravarAgora(v, mudancas);
+      };
+      // semCopia = texto do erro da copia do dia: a pessoa confirmou gravar sem copia hoje (M2)
+      async function gravarAgora(v, mudancas, semCopia) {
         const rot = salvar.textContent; salvar.textContent = 'Gravando...';
+        ocupado = true; salvar.disabled = true; cancelar.disabled = true;
         try {
+          Tela.semCopiaProxima = semCopia || null; // Tela.gravar le e limpa (vale so para esta gravacao)
           const fim = await o.gravar(v, mudancas);
+          zona.innerHTML = '';
           form.querySelectorAll('input,textarea,select').forEach((x) => { x.disabled = true; });
           salvar.hidden = true; cancelar.hidden = true;
           Tela.mensagem(zona, 'ok', fim || 'Gravado.');
           const volta = botao('Voltar', 'sec'); volta.onclick = () => { if (o.aoFechar) o.aoFechar(true); };
           zona.appendChild(volta); volta.focus();
         } catch (e) {
-          Tela.mensagem(zona, 'erro', ['Não foi gravado.', erroSimples(e)]);
+          zona.innerHTML = '';
           salvar.disabled = false; cancelar.disabled = false; ocupado = false;
-        } finally { salvar.textContent = rot; }
-      };
+          if (e && e.codigo === 'COPIA_FALHOU') {
+            Tela.mensagem(zona, 'erro', mensagemFalhaCopia(e.erroCopia || e));
+            const sem = botao('Gravar mesmo assim, sem cópia hoje', 'sec');
+            sem.onclick = async () => {
+              sem.remove();
+              const ok = await Tela.confirmar(zona, ['Gravar SEM cópia de segurança hoje?', 'Se algo der errado depois, não haverá cópia de hoje para voltar.',
+                'A escolha fica registrada no histórico; a próxima gravação tenta a cópia de novo.'], 'Sim, gravar sem cópia');
+              if (ok) await gravarAgora(v, mudancas, String(e.erroCopia || e.message || 'falha'));
+              else zona.appendChild(sem);
+            };
+            zona.appendChild(sem);
+          } else Tela.mensagem(zona, 'erro', ['Não foi gravado.', erroSimples(e)]);
+        } finally { salvar.textContent = rot; Tela.semCopiaProxima = null; }
+      }
       cancelar.onclick = () => { if (o.aoFechar) o.aoFechar(false); };
       const primeiro = Object.values(ents)[0]; if (primeiro) primeiro.ent.focus();
       return { form, ents };
@@ -265,7 +295,8 @@
       regras = regras || await import('./regras.js');
       const disp = /iPhone|iPad|iPod/.test(navigator.userAgent) ? 'iphone' : 'pc';
       const cmds = lista.map((x) => regras.novoComando(x.tipo, x.dados, agoraLocal(), disp));
-      const r = await raiz.appFazenda.executarComandos(cmds, opc);
+      const sem = Tela.semCopiaProxima; Tela.semCopiaProxima = null;
+      const r = await raiz.appFazenda.executarComandos(cmds, sem ? Object.assign({}, opc, { semCopia: sem }) : opc);
       if (r.parouEm !== null) throw new Error(r.resultados[r.parouEm].erros.join('; '));
       return r;
     };

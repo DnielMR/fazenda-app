@@ -2,17 +2,23 @@
 // 1) login Google  2) ler/gravar arquivo numa pasta do Google Drive
 // 3) banco SQLite local no aparelho, com envio e recebimento via Drive.
 (function () {
-  const VERSAO_APP = '0.0.10'; // mudar junto com index.html, config.js e sw.js
+  const VERSAO_APP = '0.0.16'; // mudar junto com index.html, config.js e sw.js
   const cfg = window.APP_CONFIG;
   const $ = (id) => document.getElementById(id);
 
   // Mostra a versao de cada arquivo; se alguma nao subiu, aparece o aviso.
-  async function mostrarVersao() {
+  // Offline (P-38): pergunta se EXISTE o cache desta versao (caches.has), sem ordenar nomes como texto ("0.0.9" > "0.0.10").
+  // final=false (antes do service worker ficar pronto): cache ainda nao criado aparece como "preparando", sem aviso falso.
+  async function mostrarVersao(final) {
     const tela = document.documentElement.dataset.versao || '?';
     const conf = cfg.VERSAO || '?';
     let cache = '?';
-    try { const ks = await caches.keys(); cache = ks.length ? ks.sort().slice(-1)[0] : 'sem cache'; } catch (e) { /* sem cache */ }
-    const todas = [tela, conf, VERSAO_APP, cache];
+    try {
+      if (await caches.has(VERSAO_APP)) cache = VERSAO_APP;
+      else if (!final) cache = 'preparando';
+      else { const ks = await caches.keys(); cache = ks.length ? ks.join(', ') : 'sem cache'; }
+    } catch (e) { cache = 'sem cache'; }
+    const todas = [tela, conf, VERSAO_APP, cache === 'preparando' ? VERSAO_APP : cache];
     const iguais = todas.every((v) => v === VERSAO_APP);
     $('versao').textContent = 'Versão ' + VERSAO_APP + ' (tela ' + tela + ' | config ' + conf + ' | lógica ' + VERSAO_APP + ' | offline ' + cache + ')'
       + (iguais ? '' : ' - ATENÇÃO: arquivos de versões diferentes; suba todos e use Ctrl+F5');
@@ -223,7 +229,11 @@
     const preferida = lista.find((t) => t.nome === anterior) || lista.find((t) => t.linhas > 0) || lista[0];
     if (preferida) { sel.value = preferida.nome; mostrarLinhas(preferida.nome); } else { $('grade').textContent = '(banco sem tabelas)'; }
     carregarFichas(); // o banco mudou: a lista de fichas tambem
-    if (window.TelaCadastros) window.TelaCadastros.carregarAreas(); // e a de areas (fase A1, tela_cadastros.js)
+    if (window.TelaCadastros) { window.TelaCadastros.carregarAreas(); window.TelaCadastros.carregarMedidas(); window.TelaCadastros.carregarProdutos(); } // areas (A1), medidas (A4) e produtos (A2), tela_cadastros.js
+    if (window.TelaSementes) { window.TelaSementes.carregarSementes(); window.TelaSementes.carregarCultivares(); } // sementes, cultivares e codigos (A3), tela_sementes.js
+    if (window.TelaSafras) window.TelaSafras.carregarSafras(); // safras em partes (A5), tela_safras.js
+    if (window.TelaHistorico) window.TelaHistorico.carregar(); // historico de mudancas e copias (D-068), historico.js
+    if (window.Nav) window.Nav.atualizar(chamar, lista); // tela Inicio: contagens e ultima copia (nav.js)
   }
   async function mostrarLinhas(nome) {
     tabelaAtual = nome;
@@ -301,14 +311,24 @@
       } else { ent = document.createElement('input'); ent.type = 'text'; ent.placeholder = 'valor certo'; ent.value = x.valor === null || x.valor === undefined ? '' : String(x.valor); }
       ent.style.cssText = 'max-width:100%;margin-right:8px';
       card.appendChild(ent);
-      let dif = null;
+      let dif = null, igual = null;
       if (x.kind === 'parecido') {
-        const lab = el('label', undefined, 'display:block;margin-top:6px');
-        dif = document.createElement('input'); dif.type = 'checkbox'; dif.style.marginRight = '6px';
-        lab.appendChild(dif); lab.appendChild(document.createTextNode('São produtos DIFERENTES: importar também este, com o nome como está'));
-        card.appendChild(lab);
+        const opcao = (texto) => {
+          const lab = el('label', undefined, 'display:block;margin-top:6px');
+          const cb = document.createElement('input'); cb.type = 'checkbox'; cb.style.marginRight = '6px';
+          lab.appendChild(cb); lab.appendChild(document.createTextNode(texto)); card.appendChild(lab);
+          return cb;
+        };
+        // J-2: nome igual a menos de maiuscula/espaco nao pode entrar duas vezes: so juntar, ou digitar outro nome acima
+        if (!x.soMesmo) dif = opcao('São produtos DIFERENTES: importar também este, com o nome como está');
+        // P-34: so para produto. Junta as duas linhas num cadastro so (as ligacoes desta passam para a outra; fica na auditoria)
+        if (x.ts === 'produtos') {
+          const m = /linha (\d+)/.exec(x.msg);
+          igual = opcao('É o MESMO produto' + (m ? ' da linha ' + m[1] : '') + ': juntar as duas linhas num cadastro só (movimentos, fichas e grupos desta passam para o outro; os saldos iniciais somam)');
+          if (dif) { dif.onchange = () => { if (dif.checked) igual.checked = false; }; igual.onchange = () => { if (igual.checked) dif.checked = false; }; }
+        }
       }
-      campos.push({ x, ent, dif });
+      campos.push({ x, ent, dif, igual });
       box.appendChild(card);
     });
     if (itens.length > 30) box.appendChild(el('p', '... e mais ' + (itens.length - 30) + ' problema(s); corrija estes e tente de novo.', 'color:var(--mut);font-size:13px'));
@@ -316,9 +336,10 @@
     b.onclick = () => tarefa(b, 'Conferindo...', async () => {
       leitura.correcoes = leitura.correcoes || {};
       let n = 0;
-      campos.forEach(({ x, ent, dif }) => {
+      campos.forEach(({ x, ent, dif, igual }) => {
         const k = x.ts + '|' + x.linha + '|' + x.col, v = String(ent.value).trim(), antes = x.valor === null || x.valor === undefined ? '' : String(x.valor).trim();
-        if (dif && dif.checked) { leitura.correcoes[k] = { diferente: true }; n++; }
+        if (igual && igual.checked) { leitura.correcoes[k] = { mesmo: true }; n++; }
+        else if (dif && dif.checked) { leitura.correcoes[k] = { diferente: true }; n++; }
         else if (v !== '' && v !== antes) { leitura.correcoes[k] = { valor: v }; n++; }
       });
       if (!n) { log('Nenhuma correção digitada.', 'erro'); return; }
@@ -386,7 +407,7 @@
     mostrarRelatorio(txt);
     log('Planilha "' + leitura.nome + '" importada' + (r.descartes && r.descartes.length ? ' (' + r.descartes.length + ' descartados).' : '.'), 'ok');
   }
-  // Copia de seguranca automatica (baixa um .db com a data) antes de atualizar ou substituir
+  // Baixar o banco de agora como .db (so quando a pessoa pede; desde a D-068 nada baixa sozinho)
   async function baixarBackup() {
     const bytes = await chamar('exportar');
     const d = new Date(), p = (n) => String(n).padStart(2, '0');
@@ -396,20 +417,85 @@
     log('Cópia de segurança baixada: ' + nome, 'ok');
     return nome;
   }
-  // Grava uma SEQUENCIA de comandos (regras.js): antes baixa UMA copia de seguranca (so se pedir; padrao sim) e para no primeiro que falhar.
-  // Cada comando e tudo-ou-nada no worker; comando repetido (mesmo idComando) e ignorado. Devolve {resultados, parouEm}.
+  // ---------- Copias de seguranca ESPACADAS (D-068) ----------
+  // Guardadas DENTRO do app (worker: pasta "copias" do OPFS, ultimas 7). Automatica: 1 por dia, antes da 1a gravacao do dia.
+  // Operacao de risco (importar Substituir/Atualizar, que inclui juntar produtos): copia extra e um botao que OFERECE baixar.
+  // Com login, cada copia nova tambem vai para a pasta do app no Drive (o mesmo envio do banco). Nunca baixa sozinho.
+  const dataBR = (q) => { const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(q || '')); return m ? m[3] + '/' + m[2] + '/' + m[1] + ' ' + m[4] + ':' + m[5] : String(q || ''); };
+  let enviando = false;
+  async function enviarCopiasAoDrive() {
+    if (!conectado() || enviando) return 0; // sem login: fica para a proxima vez que houver
+    enviando = true; let n = 0;
+    try {
+      for (const c of (await chamar('copias')).filter((x) => !x.enviada)) {
+        await enviar('fazenda_' + c.arquivo, await chamar('lerCopia', { arquivo: c.arquivo }));
+        await chamar('marcarEnviada', { arquivo: c.arquivo }); n++;
+      }
+      if (n) log(n + ' cópia(s) de segurança enviada(s) ao Drive.', 'ok');
+    } catch (e) { log('Não consegui enviar a cópia ao Drive (fica guardada no aparelho; tento de novo depois): ' + Tela.erroSimples(e), 'erro'); }
+    finally { enviando = false; }
+    return n;
+  }
+  async function copiaDoDia() {
+    const r = await chamar('fazerCopia', { tipo: 'diaria', motivo: 'cópia do dia, antes da 1ª gravação' });
+    if (r.criada) { log('Cópia de segurança do dia guardada no aparelho (' + dataBR(r.copia.quando) + ').', 'ok'); enviarCopiasAoDrive(); }
+    if (window.TelaHistorico) window.TelaHistorico.carregar();
+    return r;
+  }
+  // Antes de operacao de risco: copia interna + botao "Baixar esta copia" (oferta; nunca automatico)
+  async function copiaDeRisco(motivo, alvo) {
+    const r = await chamar('fazerCopia', { tipo: 'risco', motivo });
+    if (!r.criada) return r;
+    log('Cópia de segurança guardada no aparelho antes de: ' + motivo + '.', 'ok');
+    enviarCopiasAoDrive();
+    if (alvo) {
+      const box = el('div', undefined, 'margin:8px 0;font-size:13px');
+      box.appendChild(el('div', 'Antes desta operação o app guardou uma cópia do banco de ' + dataBR(r.copia.quando) + ' (aba Histórico de mudanças). Se quiser também um arquivo no computador:', 'color:var(--mut)'));
+      const b = el('button', 'Baixar esta cópia (.db)'); b.className = 'sec';
+      b.onclick = () => tarefa(b, 'Baixando...', () => baixarCopia(r.copia));
+      box.appendChild(b); alvo.appendChild(box);
+    }
+    return r;
+  }
+  async function baixarCopia(c) {
+    const bytes = await chamar('lerCopia', { arquivo: c.arquivo });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' })); a.download = 'fazenda_' + c.arquivo;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    log('Cópia baixada: fazenda_' + c.arquivo, 'ok');
+  }
+  async function restaurarCopia(c) {
+    const r = await chamar('restaurarCopia', { arquivo: c.arquivo, usuario: rotuloConta || 'app web' });
+    mostrarTabelas(r.tabelas);
+    log('Cópia de ' + dataBR(c.quando) + ' restaurada. O banco de antes ficou guardado na cópia de ' + (r.salva ? dataBR(r.salva.quando) : '-') + '.', 'ok');
+    enviarCopiasAoDrive();
+    return r;
+  }
+  // Grava uma SEQUENCIA de comandos (regras.js): antes garante a copia do DIA (D-068; {backup:false} desliga, so para teste) e
+  // para no primeiro que falhar. Cada comando e tudo-ou-nada no worker; comando repetido (mesmo idComando) e ignorado.
   async function executarComandos(comandos, opc) {
     const o = Object.assign({ backup: true }, opc);
-    if (o.backup && comandos.length) await baixarBackup();
+    // M2: copia do dia falhou -> nada grava e a tela oferece "Gravar mesmo assim, sem cópia hoje" (o.semCopia = erro da copia)
+    if (o.backup && comandos.length && !o.semCopia) {
+      try { await copiaDoDia(); } catch (e) {
+        log('A cópia de segurança do dia falhou; nada foi gravado: ' + String(e && e.message || e), 'erro');
+        const x = new Error('A cópia de segurança do dia não pôde ser guardada; nada foi gravado.'); x.codigo = 'COPIA_FALHOU'; x.erroCopia = String(e && e.message || e);
+        throw x;
+      }
+    }
     const resultados = [];
     for (let i = 0; i < comandos.length; i++) {
       const r = await chamar('executar', { comando: comandos[i], usuario: o.usuario || rotuloConta || 'app web' });
       resultados.push(r);
-      if (!r.sucesso) { log('Comando "' + comandos[i].tipo + '" recusado: ' + r.erros.join('; '), 'erro'); return { resultados, parouEm: i }; }
+      if (!r.sucesso) { log('Comando "' + comandos[i].tipo + '" recusado: ' + r.erros.join('; '), 'erro'); break; }
     }
-    return { resultados, parouEm: null };
+    if (o.backup && o.semCopia && resultados.some((r) => r.sucesso && !r.repetido)) { // a escolha vai para a auditoria (so se gravou algo)
+      await chamar('auditarSemCopia', { erro: o.semCopia, usuario: o.usuario || rotuloConta || 'app web' });
+      log('Gravado SEM a cópia de segurança do dia (escolha registrada no histórico).', 'erro');
+    }
+    const parou = resultados.findIndex((r) => !r.sucesso);
+    return { resultados, parouEm: parou >= 0 ? parou : null };
   }
-  window.appFazenda = { chamar, executarComandos, baixarBackup }; // usado por tela.js (Tela.gravar), pelos testes e pelas fases seguintes
+  window.appFazenda = { chamar, executarComandos, baixarBackup, baixarCopia, restaurarCopia, enviarCopiasAoDrive }; // tela.js (Tela.gravar), historico.js, testes e fases seguintes
 
   // ---------- Primeira tela no PADRAO (tela.js, D-059): observacao de uma ficha ----------
   // Modelo para as fases A-E: lista com busca (nomes, nunca IDs) -> formulario -> confirmar -> gravar por comando -> mensagem final.
@@ -441,7 +527,7 @@
     const f = it.ficha, nome = 'ficha ' + Tela.numeroFicha(f.numero) + ' (' + it.areas + ')';
     Tela.formulario({
       alvo: $('telaFichas'), titulo: 'Observação da ' + nome,
-      campos: [{ nome: 'observacoes', rotulo: 'Observações gerais', tipo: 'texto longo', max: 2000, ajuda: 'Antes de gravar, o app baixa uma cópia de segurança do banco.' }],
+      campos: [{ nome: 'observacoes', rotulo: 'Observações gerais', tipo: 'texto longo', max: 2000, ajuda: 'Na 1ª gravação do dia o app guarda uma cópia de segurança do banco (aba Histórico de mudanças).' }],
       valores: { observacoes: f.observacoes || '' },
       gravar: async (v) => {
         const r = await Tela.gravar([{ tipo: 'ajustar_observacao_ficha', dados: { id_aplicacao: f.id_aplicacao, observacoes: v.observacoes } }]);
@@ -551,15 +637,23 @@
       const linhas = tabs.reduce((s, t) => s + t.linhas, 0);
       if (!linhas) { await importarXlsm(false); return; } // banco vazio: nada a decidir
       const R = $('relatorio'); R.innerHTML = '';
-      R.appendChild(el('p', 'O banco deste aparelho já tem ' + linhas + ' linhas. O que fazer com "' + f.name + '"? (uma cópia de segurança do banco atual será baixada antes)', 'margin:0 0 6px;font-weight:600'));
+      R.appendChild(el('p', 'O banco deste aparelho já tem ' + linhas + ' linhas. O que fazer com "' + f.name + '"? (antes, o app guarda uma cópia de segurança do banco atual)', 'margin:0 0 6px;font-weight:600'));
       const atual = el('button', 'Atualizar: juntar com o que já existe (você decide as duplicidades)');
-      atual.onclick = () => tarefa(atual, 'Comparando...', async () => { await baixarBackup(); await atualizarComPlanilha(); });
+      atual.onclick = () => tarefa(atual, 'Comparando...', async () => { await atualizarComPlanilha(); await copiaDeRisco('atualizar com a planilha "' + f.name + '"', $('relatorio')); });
       const subst = el('button', 'Substituir: apagar o banco atual e usar só a planilha'); subst.className = 'sec';
-      subst.onclick = () => tarefa(subst, 'Importando...', async () => { if (!confirm('SUBSTITUIR apaga os dados atuais do aparelho (a cópia de segurança será baixada). Continuar?')) return; await baixarBackup(); await importarXlsm(false); });
+      subst.onclick = () => tarefa(subst, 'Importando...', async () => { if (!confirm('SUBSTITUIR troca os dados atuais do aparelho pelos da planilha (antes, o app guarda uma cópia de segurança). Continuar?')) return; await copiaDeRisco('substituir pela planilha "' + f.name + '"', null); await importarXlsm(false); oferecerUltimaCopia(); });
       const canc = el('button', 'Cancelar'); canc.className = 'sec'; canc.onclick = () => mostrarRelatorio(['Importação cancelada. Nada foi alterado.']);
       R.appendChild(atual); R.appendChild(subst); R.appendChild(canc);
     });
   };
+  // Depois do Substituir: o relatorio ja foi redesenhado; o botao de baixar a copia de risco vai no fim dele
+  async function oferecerUltimaCopia() {
+    const c = (await chamar('copias')).find((x) => x.tipo === 'risco');
+    if (!c) return;
+    const b = el('button', 'Baixar a cópia de antes da importação (.db)'); b.className = 'sec';
+    b.onclick = () => tarefa(b, 'Baixando...', () => baixarCopia(c));
+    $('relatorio').appendChild(b);
+  }
   // Banco novo: so as tabelas do esquema (esquema.sql, gerado de esquema/colunas.csv)
   $('btnNovoVazio').onclick = () => tarefa($('btnNovoVazio'), 'Criando...', async () => {
     if (!confirm('Criar um banco VAZIO (só o esquema) SUBSTITUI o banco deste aparelho. Continuar?')) return;
@@ -581,10 +675,13 @@
 
   // ---------- Offline ----------
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').then(() => { log('Modo offline preparado.'); setTimeout(mostrarVersao, 1500); }, (e) => log('Offline indisponível: ' + e.message));
+    navigator.serviceWorker.register('./sw.js').then(() => log('Modo offline preparado.'), (e) => { log('Offline indisponível: ' + e.message); mostrarVersao(true); });
+    // P-38: confere quando o service worker esta ATIVO (e de novo se a versao nova assumir), sem esperar tempo fixo
+    navigator.serviceWorker.ready.then(() => mostrarVersao(true));
+    navigator.serviceWorker.addEventListener('controllerchange', () => mostrarVersao(true));
   }
 
-  mostrarVersao();
+  mostrarVersao(!('serviceWorker' in navigator)); // primeira olhada; a final vem do serviceWorker.ready
   mostrarAparelho();
   if (restaurarAcesso()) log('Login anterior ainda vale (até ' + new Date(validoAte).toLocaleTimeString('pt-BR') + ').', 'ok');
   atualizarConta(rotuloConta);
