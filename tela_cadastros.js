@@ -28,9 +28,14 @@
     const nova = Tela.el('button', '+ Nova área'); nova.type = 'button'; nova.onclick = () => formulario(null);
     const lista = Tela.el('div');
     alvo.appendChild(nova); alvo.appendChild(lista);
-    const itens = areas.slice().sort((a, b) => (a.situacao === b.situacao ? 0 : a.situacao === 'Ativa' ? -1 : 1) || String(a.nome).localeCompare(String(b.nome), 'pt-BR', { numeric: true }))
-      .map((a) => ({ area: a, titulo: a.nome, detalhe: a.fazenda + ' | ' + ha(a.hectares) + ' | ' + a.situacao + ((abertas[a.id_area] || []).length ? ' | safra ' + abertas[a.id_area].map((s) => s.safra).join(', ') + ' aberta' : '') }));
-    Tela.lista({ alvo: lista, itens, rotuloBusca: 'Buscar área por nome, fazenda...', vazio: 'Nenhuma área cadastrada ainda. Toque em "+ Nova área".', aoEscolher: (it) => formulario(it.area) });
+    const itens = areas.slice().sort((a, b) => (a.situacao === b.situacao ? 0 : a.situacao === 'Ativa' ? -1 : 1) || String(a.nome).localeCompare(String(b.nome), 'pt-BR', { numeric: true }));
+    const safraDe = (a) => (abertas[a.id_area] || []).map((s) => s.safra + ' · ' + s.cultivar).join(', ');
+    Tela.tabela({ alvo: lista, itens, rotuloBusca: 'Buscar talhão por nome, fazenda, safra...', vazio: 'Nenhuma área cadastrada ainda. Toque em "+ Nova área".', aoEscolher: (a) => formulario(a),
+      colunas: [{ chave: 'nome', rotulo: 'Talhão', nome: true, valor: (a) => a.nome }, { chave: 'fazenda', rotulo: 'Fazenda', valor: (a) => a.fazenda },
+        { chave: 'hectares', rotulo: 'Hectares', tipo: 'num', valor: (a) => a.hectares, texto: (a) => num(a.hectares) + ' ha' },
+        { chave: 'safra', rotulo: 'Safra / cultura atual', valor: safraDe }, { chave: 'situacao', rotulo: 'Situação', valor: (a) => a.situacao }],
+      filtros: [{ id: 'situacao', rotulo: 'Situação', opcoes: [{ valor: 'Ativa', rotulo: 'Ativa' }, { valor: 'Inativa', rotulo: 'Inativa' }], teste: (a, v) => a.situacao === v },
+        { id: 'safra', rotulo: 'Safra', opcoes: [{ valor: 'com', rotulo: 'Com safra aberta' }, { valor: 'sem', rotulo: 'Sem safra aberta' }], teste: (a, v) => ((abertas[a.id_area] || []).length > 0) === (v === 'com') }] });
   }
 
   function fazendaMaisUsada() {
@@ -246,11 +251,19 @@
     const novo = Tela.el('button', '+ Novo produto'); novo.type = 'button'; novo.onclick = () => formularioProduto(null);
     const lista = Tela.el('div');
     alvo.appendChild(novo); alvo.appendChild(lista);
-    const itens = produtos.slice().sort((a, b) => (a.situacao === b.situacao ? 0 : a.situacao === 'Ativo' ? -1 : 1) || String(a.nome).localeCompare(String(b.nome), 'pt-BR', { numeric: true }))
-      .map((p) => ({ produto: p, titulo: p.nome,
-        detalhe: [p.tipo === 'Semente' ? 'Semente (cadastro na aba Sementes)' : null, 'saldo ' + num(p.saldo_atual) + ' ' + p.unidade_base, p.situacao, p.grupo ? 'grupo: ' + p.grupo : null,
-          p.principios_ativos ? 'princípio: ' + p.principios_ativos : null].filter(Boolean).join(' | ') }));
-    Tela.lista({ alvo: lista, itens, rotuloBusca: 'Buscar produto por nome, grupo, princípio...', vazio: 'Nenhum produto cadastrado ainda. Toque em "+ Novo produto".', aoEscolher: (it) => formularioProduto(it.produto) });
+    const itens = produtos.slice().sort((a, b) => (a.situacao === b.situacao ? 0 : a.situacao === 'Ativo' ? -1 : 1) || String(a.nome).localeCompare(String(b.nome), 'pt-BR', { numeric: true }));
+    const gruposDe = (p) => listaPV(p.grupo);
+    const abaixo = (p) => p.estoque_minimo !== null && p.estoque_minimo !== undefined && Number(p.saldo_atual) < Number(p.estoque_minimo);
+    const nomesGrupo = [...new Set(itens.reduce((t, p) => t.concat(gruposDe(p)), []))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    Tela.tabela({ alvo: lista, itens, rotuloBusca: 'Buscar produto por nome, grupo, princípio...', vazio: 'Nenhum produto cadastrado ainda. Toque em "+ Novo produto".', aoEscolher: (p) => formularioProduto(p),
+      colunas: [{ chave: 'nome', rotulo: 'Produto', nome: true, valor: (p) => p.nome }, { chave: 'grupo', rotulo: 'Grupo', valor: (p) => p.grupo },
+        { chave: 'principio', rotulo: 'Princípio ativo', valor: (p) => p.principios_ativos }, { chave: 'unidade', rotulo: 'Unidade', valor: (p) => p.unidade_base },
+        { chave: 'saldo', rotulo: 'Saldo atual', tipo: 'num', valor: (p) => p.saldo_atual, texto: (p) => num(p.saldo_atual) },
+        { chave: 'minimo', rotulo: 'Estoque mínimo', tipo: 'num', valor: (p) => p.estoque_minimo, texto: (p) => num(p.estoque_minimo) },
+        { chave: 'situacao', rotulo: 'Situação', valor: (p) => p.situacao }],
+      filtros: [{ id: 'grupo', rotulo: 'Grupo', opcoes: nomesGrupo.map((g) => ({ valor: g, rotulo: g })), teste: (p, v) => gruposDe(p).some((g) => g === v) },
+        { id: 'situacao', rotulo: 'Situação', opcoes: [{ valor: 'Ativo', rotulo: 'Ativo' }, { valor: 'Inativo', rotulo: 'Inativo' }], teste: (p, v) => p.situacao === v },
+        { id: 'minimo', rotulo: 'Estoque', opcoes: [{ valor: 'abaixo', rotulo: 'Abaixo do mínimo' }], teste: (p) => abaixo(p) }] });
   }
   let lerVinc = () => [];
   const nomesVinc = (idp, def, cat) => lerVinc(def.rel, { id_produto: idp }).map((l) => (cat.find((c) => c[def.id] === l[def.id]) || {}).nome).filter(Boolean)

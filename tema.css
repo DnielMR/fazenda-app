@@ -222,3 +222,14 @@ button.sec { border-radius:12px; } button { border-radius:12px; }
 @media (min-width: 900px) { .filtro { grid-template-columns:repeat(4,1fr); } .filtro button { grid-column:auto; } }
 ul.historico .mud { font-weight:500; }
 a.grande { text-decoration:none; }
+/* ---------- Tabela com filtros (tabela.js, 0.0.23, D-080) ---------- */
+.tab-filtros { display:flex; flex-wrap:wrap; gap:var(--e-sm); margin-top:var(--e-sm); } .tab-filtros input { flex:1 1 220px; min-width:0; } .tab-filtros select { flex:0 1 180px; min-width:0; }
+.tab-info { margin:var(--e-sm) 0 0; }
+.tab-rolagem { overflow-x:auto; -webkit-overflow-scrolling:touch; max-width:100%; margin-top:var(--e-sm); border:1px solid var(--borda); border-radius:var(--r-md); background:var(--card); box-shadow:var(--sombra1); }
+table.tab { border-collapse:collapse; width:100%; min-width:640px; font-size:14px; }
+table.tab th, table.tab td { padding:10px 12px; text-align:left; border-bottom:1px solid var(--borda); white-space:nowrap; } table.tab tr:last-child td { border-bottom:0; }
+table.tab th.num, table.tab td.num { text-align:right; font-variant-numeric:tabular-nums; }
+table.tab thead th { background:var(--bg); position:sticky; top:0; }
+table.tab tbody tr:hover { background:var(--hover); }
+button.tab-ord { background:none; border:0; box-shadow:none; min-height:0; padding:0; margin:0; color:var(--mut); font-size:13px; font-weight:600; cursor:pointer; }
+button.tab-nome { background:none; border:0; box-shadow:none; min-height:0; padding:0; margin:0; color:var(--verde-2); font-size:14px; font-weight:600; text-align:left; text-decoration:underline; cursor:pointer; }
