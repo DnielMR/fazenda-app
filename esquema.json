@@ -1,4 +1,5 @@
 {
+ "versao_banco": 1,
  "tabelas": [
   {
    "tabela": "tbAreas",

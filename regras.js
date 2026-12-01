@@ -1604,6 +1604,7 @@ function conferirEstorno(d, ler) {
   if (m.situacao !== 'Confirmada') erros.push('Só movimento confirmado pode ser estornado (831).');
   if (m.id_tratamento || TIPOS_TRATAMENTO_MOV.includes(m.tipo)) erros.push('Este movimento é de um tratamento de semente: use "Estornar tratamento" (estorna o tratamento inteiro).');
   if (m.tipo === 'Estorno ou reversao') erros.push('Este movimento já é um estorno: não se estorna um estorno. Se precisar, lance de novo.');
+  if (m.id_nota) erros.push('Este movimento é de uma nota fiscal (' + (m.documento || 'NF') + '): estorne a nota inteira em Galpão > Notas lançadas.');
   if (ler('mov_estoque', { id_movimentacao_revertida: m.id_movimentacao }).length) erros.push('Este movimento já foi estornado (832). Cada movimento só tem um estorno.');
   if (!texto(d.motivo)) erros.push('Escreva o motivo do estorno.');
   else if (d.motivo.length > 500) erros.push('Motivo: até 500 letras.');
@@ -1802,7 +1803,7 @@ export function extratoProduto(produto, movimentos, periodo) {
     if (q > 0) entradas = redondo(entradas + q); else saidas = redondo(saidas - q);
     linhas.push({ id_movimentacao: m.id_movimentacao, data: dia, tipo: rotuloTipoMov(m.tipo), entrada: q > 0 ? q : null, saida: q < 0 ? -q : null, saldo,
       origem: origemMovimento(m, porId), motivo: [m.observacoes, m.autoriza_negativo === 'Sim' ? 'estoque negativo autorizado: ' + m.motivo_autorizacao : null].filter(Boolean).join(' | ') || '',
-      responsavel: m.responsavel || '', unidade: m.unidade_base });
+      responsavel: m.responsavel || '', unidade: m.unidade_base, preco_unitario: m.preco_unitario === null || m.preco_unitario === undefined ? null : Number(m.preco_unitario) });
   }
   return { saldoAnterior: saldoAnterior === null ? saldo : saldoAnterior, linhas, entradas, saidas, saldoFinal: saldo, unidade: produto.unidade_base };
 }
@@ -1810,6 +1811,7 @@ export function extratoProduto(produto, movimentos, periodo) {
 function origemMovimento(m, porId) {
   const cod = (doc) => { const x = String(doc || '').match(/(\d{4,}-S\d{2,})\s*$/); return x ? x[1] : null; };
   if (m.tipo === 'Saida por aplicacao') return 'Ficha ' + (cod(m.documento) || '?');
+  if (m.tipo === 'Entrada' && m.id_nota) return m.documento || 'NF';
   if (m.tipo === 'Entrada') return 'Entrada' + (m.documento ? ' (' + m.documento + ')' : '');
   if (m.tipo === 'Ajuste positivo' || m.tipo === 'Ajuste negativo') return 'Ajuste' + (m.documento ? ' (' + m.documento + ')' : '');
   if (m.tipo === 'Saida por tratamento' || m.tipo === 'Entrada por tratamento') return m.documento || 'Tratamento de semente';
@@ -1901,3 +1903,223 @@ export function resumoInicio(T, hoje) {
     .map((e) => ({ data: String(e.data_efetiva).slice(0, 10), numero: e.numero, area_nome: e.area_nome, produto_nome: e.produto_nome, hectares: e.hectares_tratados, quantidade: e.quantidade_efetiva, unidade: e.unidade_quantidade, responsavel: e.responsavel, estornada: estornados.has(e.id_movimentacao) }));
   return { fichas, baixos, ultimas };
 }
+
+// ======================= NF-e (lote N2, 0.0.27, D-083/D-086): documento da fazenda, lancar_nota, estornar_nota =======================
+// A tela le o XML com nfe.js (nada sai do aparelho), confere (validarNFe) e manda para ca so os dados ja lidos + as escolhas do usuario.
+// Aqui (puro): confere de novo o que importa para gravar e planeja tudo numa transacao so (escrita.js). Nada se apaga: estorno.
+const soDig = (t) => String(t === null || t === undefined ? '' : t).replace(/\D/g, '');
+const r6 = (x) => Math.round(x * 1e6) / 1e6;
+// CPF (11) e CNPJ (14) com digito verificador (modulo 11). Tudo repetido (111.111.111-11) nao vale.
+export function documentoValido(t) {
+  const d = soDig(t);
+  if (/^(\d)\1+$/.test(d)) return false;
+  if (d.length === 11) {
+    const dv = (n) => { let s = 0; for (let i = 0; i < n; i++) s += Number(d[i]) * (n + 1 - i); const r = (s * 10) % 11; return r === 10 ? 0 : r; };
+    return dv(9) === Number(d[9]) && dv(10) === Number(d[10]);
+  }
+  if (d.length === 14) {
+    const dv = (n) => { let s = 0, p = n - 7; for (let i = 0; i < n; i++) { s += Number(d[i]) * p; p = p === 2 ? 9 : p - 1; } const r = s % 11; return r < 2 ? 0 : 11 - r; };
+    return dv(12) === Number(d[12]) && dv(13) === Number(d[13]);
+  }
+  return false;
+}
+export const CONFIG_DOCUMENTO = 'documento_fazenda';
+export function documentoFazenda(ler) { const c = ler('configuracoes', { chave: CONFIG_DOCUMENTO })[0]; return c && c.valor ? c.valor : ''; }
+// dados {documento: '000.000.000-00' | '' | null (apaga)}
+registrarComando('definir_documento_fazenda', {
+  entidade: 'Configuracao',
+  validar(d) {
+    if (d.documento === null || d.documento === '') return [];
+    if (typeof d.documento !== 'string') return ['Documento deve ser texto.'];
+    const n = soDig(d.documento);
+    if (n.length !== 11 && n.length !== 14) return ['Digite o CPF (11 números) ou o CNPJ (14 números) da fazenda.'];
+    if (!documentoValido(n)) return ['Este ' + (n.length === 11 ? 'CPF' : 'CNPJ') + ' não é válido (dígito verificador não confere). Confira os números.'];
+    return [];
+  },
+  planejar(d, ler, ctx) {
+    const novo = soDig(d.documento) || null, atual = ler('configuracoes', { chave: CONFIG_DOCUMENTO })[0];
+    const op = atual ? { op: 'atualizar', tabela: 'configuracoes', chave: { chave: CONFIG_DOCUMENTO }, set: { valor: novo, atualizado_em: ctx.agora } }
+      : { op: 'inserir', tabela: 'configuracoes', valores: { chave: CONFIG_DOCUMENTO, valor: novo, atualizado_em: ctx.agora } };
+    return { operacoes: [op], idRegistro: CONFIG_DOCUMENTO, antes: 'documento da fazenda: ' + ((atual && atual.valor) || 'vazio'), depois: 'documento da fazenda: ' + (novo || 'vazio'),
+      motivo: 'Configuração: documento da fazenda (CPF ou CNPJ) para conferir notas fiscais' };
+  }
+});
+
+// Fator da nota para a unidade do produto: conv = NFe.unidadeDaNota(...) (fator para L, kg ou un). Ex.: GL 20 L e produto em L -> 20;
+// produto em "gl 20 L" -> 1. null = nao deu (o usuario informa o fator uma vez; fica em produto_codigos).
+export function fatorParaProduto(conv, unidadeProduto, medidas) {
+  if (!conv || !conv.reconhecida || !(conv.fator > 0)) return null;
+  if (conv.unidadeBase === unidadeProduto) return conv.fator;
+  try { const f = quantidadeParaBase(conv.fator, conv.unidadeBase, unidadeProduto, { medidas }); return f > 0 ? r6(f) : null; } catch (x) { return null; }
+}
+// "2 GL x 20 L = 40 L" (unidade = unidade base do produto)
+export function textoConversao(qCom, uCom, fator, unidade) {
+  const q = Number(qCom), f = Number(fator), t = r6(q * f);
+  return virg(q) + ' ' + uCom + (f === 1 && chaveNome(uCom) === chaveNome(unidade) ? '' : ' x ' + virg(f) + ' ' + unidade) + ' = ' + virg(t) + ' ' + unidade;
+}
+export const documentoDaNota = (n) => 'NF ' + n.numero + (n.serie !== undefined && n.serie !== null && String(n.serie) !== '' ? '/' + n.serie : '');
+// Digito verificador da chave de 44 (modulo 11, pesos 2..9 da direita; resto 0 ou 1 -> 0): o mesmo do nfe.js, conferido de novo ao gravar
+function dvChaveNFe(base43) { let s = 0, p = 2; for (let i = base43.length - 1; i >= 0; i--) { s += Number(base43[i]) * p; p = p === 9 ? 2 : p + 1; } const r = s % 11; return r < 2 ? 0 : 11 - r; }
+const dataBrCurta = (t) => String(t || '').slice(0, 10).split('-').reverse().join('/');
+const ACOES_ITEM = ['produto', 'novo', 'ignorar'];
+
+// dados {nota: {chave, numero, serie, data_emissao, emitente_doc, emitente_nome?, destinatario_doc?, valor_total}, data (recebimento), responsavel,
+//  itens: [{nItem, cProd, gtin?, xProd, uCom, qCom, vUnCom, vProd, acao: 'produto'|'novo'|'ignorar', id_produto? (produto), novo? {nome, unidade_base} (novo),
+//           fator? (quanto da unidade base do produto vem em 1 unidade da nota)}]}
+// Devolve {erros, nota, chave, lancados:[{it, produto, novo, quantidade, preco, valor, conversao}], ignorados, deltas (so produtos ja existentes)}
+function conferirNota(d, ler) {
+  const erros = [], n = d.nota && typeof d.nota === 'object' && !Array.isArray(d.nota) ? d.nota : null;
+  if (!n) return { erros: ['Faltam os dados da nota.'] };
+  const chave = soDig(n.chave);
+  if (!/^\d{44}$/.test(String(n.chave || ''))) erros.push('A chave de acesso da nota precisa ter 44 números.');
+  else if (dvChaveNFe(chave.slice(0, 43)) !== Number(chave[43])) erros.push('A chave de acesso está errada (dígito verificador não confere). O arquivo pode ter sido alterado.');
+  else {
+    const ja = ler('notas_entrada', { chave })[0];
+    if (ja) return { erros: ['Esta nota já foi lançada em ' + dataBrCurta(ja.criado_em) + ' (NF ' + ja.numero + (ja.situacao === 'Estornada' ? ', depois estornada' : '') + '). Nada foi gravado.'] };
+  }
+  if (!/^\d{1,9}$/.test(texto(String(n.numero === undefined || n.numero === null ? '' : n.numero)))) erros.push('Número da nota inválido.');
+  if (n.serie === undefined || n.serie === null || !/^\d{1,3}$/.test(String(n.serie))) erros.push('Série da nota inválida.');
+  if (!dataOk(n.data_emissao)) erros.push('Data de emissão da nota inválida.');
+  if (!/^(\d{11}|\d{14})$/.test(soDig(n.emitente_doc))) erros.push('Documento (CNPJ/CPF) do fornecedor inválido.');
+  if (!numOk(n.valor_total) || n.valor_total < 0) erros.push('Valor total da nota inválido.');
+  if (!dataOk(d.data)) erros.push('Data do recebimento inválida (use AAAA-MM-DD).');
+  if (!texto(d.responsavel)) erros.push('Informe o responsável pelo recebimento.');
+  else if (d.responsavel.length > 200) erros.push('Responsável: até 200 letras.');
+  const itens = Array.isArray(d.itens) ? d.itens : [];
+  if (!itens.length) erros.push('A nota não tem itens.');
+  if (itens.length > 990) erros.push('Nota com itens demais.');
+  const lancados = [], ignorados = [], deltas = new Map(), nomesNovos = new Set();
+  itens.forEach((it, i) => {
+    const q = 'Item ' + (it && it.nItem ? it.nItem : i + 1) + (it && texto(it.xProd) ? ' (' + texto(it.xProd) + ')' : '') + ': ';
+    if (!it || typeof it !== 'object') { erros.push(q + 'formato errado.'); return; }
+    if (!ACOES_ITEM.includes(it.acao)) { erros.push(q + 'escolha o produto, cadastre um novo ou ignore o item.'); return; }
+    if (typeof it.xProd !== 'string' || it.xProd.length > 500 || (it.cProd !== undefined && it.cProd !== null && (typeof it.cProd !== 'string' || it.cProd.length > 60))) { erros.push(q + 'descrição ou código em formato errado.'); return; }
+    if (it.acao === 'ignorar') { ignorados.push(it); return; }
+    if (!numOk(it.qCom) || !(it.qCom > 0)) { erros.push(q + 'quantidade da nota inválida.'); return; }
+    if (!numOk(it.vUnCom) || it.vUnCom < 0 || !numOk(it.vProd) || it.vProd < 0) { erros.push(q + 'preço ou valor do item inválido.'); return; }
+    if (!numOk(it.fator) || !(it.fator > 0)) { erros.push(q + 'informe quanto vem em cada "' + (texto(it.uCom) || 'unidade') + '" da nota, na unidade do produto.'); return; }
+    let produto = null, novo = false;
+    if (it.acao === 'produto') {
+      produto = texto(it.id_produto) ? ler('produtos', { id_produto: it.id_produto })[0] : null;
+      if (!produto) { erros.push(q + 'escolha o produto do app.'); return; }
+      const ep = conferirProdutoParaOperacao(produto); if (ep.length) { erros.push(q + ep[0]); return; }
+    } else {
+      const nv = it.novo && typeof it.novo === 'object' ? it.novo : {};
+      const c = conferirCamposProduto({ nome: nv.nome, unidade_base: nv.unidade_base }, true, ler, null);
+      if (c.erros.length) { erros.push(...c.erros.map((x) => q + 'produto novo: ' + x)); return; }
+      const k = chaveNome(nv.nome);
+      if (nomesNovos.has(k)) { erros.push(q + 'o produto novo "' + texto(nv.nome) + '" aparece em dois itens: use nomes diferentes (ou lance a nota e depois junte os produtos).'); return; }
+      nomesNovos.add(k);
+      produto = { nome: texto(nv.nome), unidade_base: c.unidade, gtin: null }; novo = true;
+    }
+    const quantidade = r6(it.qCom * it.fator);
+    if (!(quantidade > 0)) { erros.push(q + 'a quantidade deu zero na unidade do produto.'); return; }
+    lancados.push({ it, produto, novo, quantidade, preco: r6(it.vUnCom / it.fator), valor: Math.round(it.vProd * 100) / 100,
+      conversao: textoConversao(it.qCom, texto(it.uCom) || 'un', it.fator, produto.unidade_base) });
+    if (!novo) somarDelta(deltas, produto.id_produto, quantidade);
+  });
+  if (itens.length && !lancados.length && !erros.length) erros.push('Nenhum item para lançar: todos foram ignorados.');
+  return { erros, nota: n, chave, lancados, ignorados, deltas };
+}
+// Para a tela (so leitura): mesma conferencia + totais (itens lancados x ignorados x total da nota)
+export function conferirNotaParaTela(d, ler) {
+  const c = conferirNota(d, ler);
+  const soma = (xs, f) => Math.round(xs.reduce((t, x) => t + (numOk(f(x)) ? f(x) : 0), 0) * 100) / 100;
+  return { erros: c.erros, lancados: c.lancados || [], ignorados: c.ignorados || [], somaLancados: soma(c.lancados || [], (l) => l.valor),
+    somaIgnorados: soma(c.ignorados || [], (it) => it.vProd), valorNota: c.nota ? c.nota.valor_total : null };
+}
+registrarComando('lancar_nota', {
+  entidade: 'Nota',
+  validar(d, ler) { return conferirNota(d, ler).erros; },
+  planejar(d, ler, ctx) {
+    const c = conferirNota(d, ler), n = c.nota, idNota = novoId('NFE'), data = d.data.slice(0, 10), resp = texto(d.responsavel), emit = soDig(n.emitente_doc);
+    const doc = documentoDaNota({ numero: texto(String(n.numero)), serie: n.serie }), ops = [], novos = [], gtinFeito = new Set(), codFeito = new Set();
+    ops.push({ op: 'inserir', tabela: 'notas_entrada', valores: { id_nota: idNota, chave: c.chave, numero: texto(String(n.numero)), serie: String(n.serie), data_emissao: n.data_emissao.slice(0, 10),
+      emitente_doc: emit, emitente_nome: texto(n.emitente_nome) || null, destinatario_doc: soDig(n.destinatario_doc) || null, valor_total: n.valor_total, situacao: 'Lancada', criado_em: ctx.agora, atualizado_em: null } });
+    // produtos novos: mesmo plano do comando cadastrar_produto, ja com o saldo desta entrada e o GTIN da nota
+    for (const l of c.lancados) {
+      if (!l.novo) continue;
+      const id = novoId('PRO'), cad = COMANDOS.cadastrar_produto.planejar({ nome: l.produto.nome, unidade_base: l.produto.unidade_base, saldo_inicial: 0, id_produto: id }, ler, ctx);
+      const linha = cad.operacoes[0].valores;
+      linha.gtin = texto(l.it.gtin) || null; linha.saldo_atual = l.quantidade; linha.observacoes = 'Cadastrado pela ' + doc + ' de ' + (texto(n.emitente_nome) || emit);
+      ops.push(...cad.operacoes);
+      l.produto = Object.assign({}, l.produto, { id_produto: id }); novos.push(l.produto.nome);
+    }
+    for (const l of c.lancados) {
+      const p = l.produto, it = l.it;
+      ops.push({ op: 'inserir', tabela: 'mov_estoque', valores: { id_movimentacao: novoId('MOV'), data, id_produto: p.id_produto, produto_nome: p.nome, quantidade: l.quantidade, unidade_base: p.unidade_base, tipo: 'Entrada',
+        documento: doc, id_aplicacao: null, id_area: null, id_execucao: null, id_movimentacao_revertida: null, id_tratamento: null, responsavel: resp,
+        observacoes: ('Nota: ' + l.conversao + ' | item ' + (it.nItem || '?') + ' "' + texto(it.xProd) + '"' + (texto(it.cProd) ? ' cód. ' + texto(it.cProd) : '')).slice(0, 500),
+        quantidade_assinada: l.quantidade, situacao: 'Confirmada', autoriza_negativo: null, motivo_autorizacao: null, criado_em: ctx.agora, preco_unitario: l.preco, valor: l.valor, id_nota: idNota } });
+      // codigo do fornecedor -> produto (a proxima nota deste fornecedor casa sozinha, com o mesmo fator)
+      const cod = texto(it.cProd);
+      if (cod && !codFeito.has(cod)) {
+        codFeito.add(cod);
+        const ja = ler('produto_codigos', { emitente_doc: emit, codigo_fornecedor: cod })[0];
+        const v = { id_produto: p.id_produto, unidade_nota: texto(it.uCom) || null, fator_para_base: it.fator, gtin: texto(it.gtin) || null };
+        if (ja) ops.push({ op: 'atualizar', tabela: 'produto_codigos', chave: { id_produto_codigo: ja.id_produto_codigo }, set: Object.assign(v, { atualizado_em: ctx.agora }) });
+        else ops.push({ op: 'inserir', tabela: 'produto_codigos', valores: Object.assign({ id_produto_codigo: novoId('PCD'), emitente_doc: emit, codigo_fornecedor: cod }, v, { criado_em: ctx.agora, atualizado_em: null }) });
+      }
+      // GTIN do produto ja existente: preenche so se estiver vazio
+      if (!l.novo && texto(it.gtin) && !texto(p.gtin) && !gtinFeito.has(p.id_produto)) {
+        gtinFeito.add(p.id_produto);
+        ops.push({ op: 'atualizar', tabela: 'produtos', chave: { id_produto: p.id_produto }, set: { gtin: texto(it.gtin), atualizado_em: ctx.agora } });
+      }
+    }
+    ops.push(...opsSaldoAtual(c.deltas, ler, ctx.agora));
+    return { operacoes: ops, idRegistro: idNota, antes: null,
+      depois: doc + ' de ' + (texto(n.emitente_nome) || emit) + ' (chave ' + c.chave + ', total R$ ' + virg(n.valor_total) + '): '
+        + c.lancados.map((l) => l.produto.nome + ' +' + virg(l.quantidade) + ' ' + l.produto.unidade_base + ' a R$ ' + virg(l.preco) + '/' + l.produto.unidade_base).join('; ')
+        + (c.ignorados.length ? ' | ignorados: ' + c.ignorados.map((it) => texto(it.xProd)).join('; ') : '') + (novos.length ? ' | produtos novos: ' + novos.join('; ') : ''),
+      motivo: 'Entrada por nota fiscal (XML) recebida em ' + data + ' por ' + resp };
+  }
+});
+
+// Estorno da nota inteira: um movimento inverso para cada entrada da nota; nota fica "Estornada". 1 vez so.
+// dados {id_nota, motivo, data?, responsavel?, autoriza_negativo?, motivo_autorizacao?}
+function conferirEstornoNota(d, ler) {
+  const erros = [];
+  const nota = texto(d.id_nota) ? ler('notas_entrada', { id_nota: d.id_nota })[0] : null;
+  if (!nota) return { erros: ['Nota não encontrada.'] };
+  if (nota.situacao === 'Estornada') return { erros: ['Esta nota já foi estornada. Cada nota só tem um estorno.'], nota };
+  if (!texto(d.motivo)) erros.push('Escreva o motivo do estorno da nota.');
+  else if (d.motivo.length > 500) erros.push('Motivo: até 500 letras.');
+  if (d.data !== undefined && d.data !== null && d.data !== '' && !dataOk(d.data)) erros.push('Data inválida (use AAAA-MM-DD).');
+  const movs = ler('mov_estoque', { id_nota: nota.id_nota, situacao: 'Confirmada' }).filter((m) => m.tipo === 'Entrada');
+  if (!movs.length) erros.push('Os movimentos desta nota não foram encontrados.');
+  if (movs.some((m) => ler('mov_estoque', { id_movimentacao_revertida: m.id_movimentacao }).length)) erros.push('Algum movimento desta nota já foi estornado (832).');
+  if (erros.length) return { erros, nota, movs };
+  const deltas = new Map();
+  for (const m of movs) somarDelta(deltas, m.id_produto, -Number(m.quantidade_assinada));
+  const ng = conferirNegativo(deltas, d, ler, 'o estorno tira');
+  return { erros: ng.erros, nota, movs, deltas, negativos: ng.negativos };
+}
+export function conferirEstornoNotaParaTela(d, ler) {
+  const c = conferirEstornoNota(Object.assign({}, d, { autoriza_negativo: d.autoriza_negativo === true }), ler);
+  if (!c.deltas) return { erros: c.erros, faltaSaldo: [], linhas: [] };
+  const faltaSaldo = [...c.negativos].map((id) => { const p = ler('produtos', { id_produto: id })[0]; return { nome: p.nome, unidade: p.unidade_base, saldo: saldoDoProduto(id, ler), baixa: -c.deltas.get(id) }; });
+  return { erros: c.erros, faltaSaldo, linhas: c.movs.map((m) => ({ nome: m.produto_nome, inv: -Number(m.quantidade_assinada), unidade: m.unidade_base })) };
+}
+registrarComando('estornar_nota', {
+  entidade: 'Nota',
+  validar(d, ler) { return conferirEstornoNota(d, ler).erros; },
+  planejar(d, ler, ctx) {
+    const c = conferirEstornoNota(d, ler), nt = c.nota, autor = negativoTexto(d), data = texto(d.data) ? d.data.slice(0, 10) : ctx.agora.slice(0, 10), motivo = texto(d.motivo);
+    const ops = c.movs.map((m) => {
+      const inv = -Number(m.quantidade_assinada), neg = c.negativos.has(m.id_produto) && autor;
+      return { op: 'inserir', tabela: 'mov_estoque', valores: { id_movimentacao: novoId('MOV'), data, id_produto: m.id_produto, produto_nome: m.produto_nome, quantidade: Math.abs(inv), unidade_base: m.unidade_base,
+        tipo: 'Estorno ou reversao', documento: 'Estorno de ' + (m.documento || 'NF'), id_aplicacao: null, id_area: null, id_execucao: null, id_movimentacao_revertida: m.id_movimentacao, id_tratamento: null,
+        responsavel: texto(d.responsavel) || ctx.usuario, observacoes: motivo, quantidade_assinada: inv, situacao: 'Confirmada', autoriza_negativo: neg ? 'Sim' : null, motivo_autorizacao: neg ? autor : null,
+        criado_em: ctx.agora, preco_unitario: null, valor: null, id_nota: nt.id_nota } };
+    });
+    ops.push({ op: 'atualizar', tabela: 'notas_entrada', chave: { id_nota: nt.id_nota }, set: { situacao: 'Estornada', atualizado_em: ctx.agora } });
+    ops.push(...opsSaldoAtual(c.deltas, ler, ctx.agora));
+    return { operacoes: ops, idRegistro: nt.id_nota, antes: 'NF ' + nt.numero + '/' + nt.serie + ' (chave ' + nt.chave + ') lançada',
+      depois: 'Estornada: ' + c.movs.map((m) => m.produto_nome + ' ' + virg(-m.quantidade_assinada) + ' ' + m.unidade_base).join('; '),
+      motivo: motivo + (c.negativos.size && autor ? '; estoque negativo autorizado: ' + autor : '') };
+  }
+});
+// Da leitura do nfe.js (lerNFe) para os dados do comando lancar_nota (tela e testes usam os mesmos)
+export const notaParaComando = (c) => ({ chave: c.chave, numero: c.numero, serie: c.serie, data_emissao: String(c.dataEmissao || '').slice(0, 10), emitente_doc: c.emitente.doc,
+  emitente_nome: c.emitente.nome || null, destinatario_doc: (c.destinatario && c.destinatario.doc) || null, valor_total: c.totais ? c.totais.vNF : null });
+export const itemParaComando = (it, escolha) => Object.assign({ nItem: it.nItem, cProd: it.cProd || null, gtin: it.gtin || null, xProd: it.xProd || '', uCom: it.uCom || '', qCom: it.qCom, vUnCom: it.vUnCom, vProd: it.vProd }, escolha);

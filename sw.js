@@ -1,7 +1,7 @@
 // Service worker: deixa o app abrir sem internet (so os arquivos do proprio app; dados nunca passam por aqui).
-const VERSAO = '0.0.25'; // mudar junto com index.html (data-versao), config.js (VERSAO) e app.js (VERSAO_APP)
+const VERSAO = '0.0.27'; // mudar junto com index.html (data-versao), config.js (VERSAO) e app.js (VERSAO_APP)
 const ARQUIVOS = ['./', 'index.html', 'app.js', 'config.js', 'db.worker.js', 'manifest.webmanifest',
-  'esquema.sql', 'esquema.json', 'xlsm.js', 'regras.js', 'escrita.js', 'formato.js', 'tela.js', 'tabela.js', 'atualizar.js', 'tela_cadastros.js', 'tela_sementes.js', 'tela_safras.js', 'tela_fichas.js', 'tela_estoque.js', 'tela_tratamento.js', 'tela_painel.js', 'historico.js', 'sincronizar.js', 'nav.js', 'tema.css', 'lib/sqlite3.mjs', 'lib/sqlite3.wasm', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+  'esquema.sql', 'esquema.json', 'xlsm.js', 'regras.js', 'escrita.js', 'migracao.js', 'formato.js', 'tela.js', 'tabela.js', 'atualizar.js', 'tela_cadastros.js', 'tela_sementes.js', 'tela_safras.js', 'tela_fichas.js', 'tela_estoque.js', 'nfe.js', 'tela_notas.js', 'tela_tratamento.js', 'tela_painel.js', 'historico.js', 'sincronizar.js', 'nav.js', 'tema.css', 'lib/sqlite3.mjs', 'lib/sqlite3.wasm', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 // J-4 (integracao 0.0.13): sempre buscar no SERVIDOR ('reload' pula o cache HTTP do navegador), para a versao nova nao
 // guardar um .js velho que o navegador ainda tinha (A55).

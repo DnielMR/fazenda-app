@@ -2,7 +2,7 @@
 // 1) login Google  2) banco SQLite local no aparelho
 // 3) sincronizacao automatica do banco com a pasta do app no Google Drive (0.0.25, D-082: sincronizar.js).
 (function () {
-  const VERSAO_APP = '0.0.25'; // mudar junto com index.html, config.js e sw.js
+  const VERSAO_APP = '0.0.27'; // mudar junto com index.html, config.js e sw.js
   const cfg = window.APP_CONFIG;
   const $ = (id) => document.getElementById(id);
 
@@ -218,6 +218,7 @@
     if (window.TelaSementes) { window.TelaSementes.carregarSementes(); window.TelaSementes.carregarCultivares(); } // sementes, cultivares e codigos (A3), tela_sementes.js
     if (window.TelaSafras) window.TelaSafras.carregarSafras(); // safras em partes (A5), tela_safras.js
     if (window.TelaHistorico) window.TelaHistorico.carregar(); // historico de mudancas e copias (D-068), historico.js
+    if (window.TelaNotas) window.TelaNotas.carregarConfig(); // Configuracoes > Dados da fazenda (documento), tela_notas.js (N2)
     if (window.Nav) window.Nav.atualizar(chamar, lista); // tela Inicio: contagens e ultima copia (nav.js)
     if (atualizador) atualizador.tudoAtual(); // todas as telas acabaram de ser recarregadas
   }
@@ -524,7 +525,7 @@
     medidas: () => W.TelaCadastros && W.TelaCadastros.carregarMedidas(),
     sementes: () => W.TelaSementes && W.TelaSementes.carregarSementes(),
     cultivares: () => W.TelaSementes && W.TelaSementes.carregarCultivares(),
-    configuracoes: doBanco((l) => { if (W.TelaHistorico) W.TelaHistorico.carregar(); return W.Nav && W.Nav.atualizar(chamar, l); }),
+    configuracoes: doBanco((l) => { if (W.TelaHistorico) W.TelaHistorico.carregar(); if (W.TelaNotas) W.TelaNotas.carregarConfig(); return W.Nav && W.Nav.atualizar(chamar, l); }),
     consulta: async () => { mostrarTabelas(await chamar('tabelas')); }
   }, (e) => log('Não consegui atualizar a tela: ' + ((e && e.message) || e), 'erro'));
   if (window.Tela) window.Tela.aoGravou = () => atualizador.gravou();
@@ -691,7 +692,7 @@
     aoMudar: mostrarSincronizacao
   });
   // Indicador do topo + quadro do Drive em Configuracoes
-  const CLASSE_SINC = { conflito: ' alerta', reconectar: ' alerta', erro: ' alerta', 'sem-internet': ' aviso', desligado: ' cinza' };
+  const CLASSE_SINC = { conflito: ' alerta', reconectar: ' alerta', erro: ' alerta', atualizar: ' alerta', 'sem-internet': ' aviso', desligado: ' cinza' };
   const minuscula = (t) => t.charAt(0).toLowerCase() + t.slice(1);
   function mostrarSincronizacao(s) {
     const ind = $('indicadorSinc');
@@ -707,6 +708,7 @@
         $('btnManterDrive').textContent = 'Manter ' + minuscula(s.conflito.drive);
       }
     }
+    if (s.tipo === 'atualizar' && s.erro) log('Sincronização com o Drive: ' + s.erro, 'erro'); // D-084: nada foi trazido nem enviado
     if (s.tipo === 'erro' && s.erro) log('Sincronização com o Drive: ' + Tela.erroSimples(s.erro) + ' (as mudanças continuam neste aparelho; tento de novo depois).');
     atualizarConta(rotuloConta);
   }

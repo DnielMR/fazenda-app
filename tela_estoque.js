@@ -1,5 +1,5 @@
 // Telas da Fase C (L3a 0.0.19 D-076; extrato kardex t06 na L3b 0.0.20 D-077): Aplicar (registrar execucao da ficha, t04), Galpao (estoque, t05), lancar entrada/ajuste (t07)
-// e estorno de movimento. Padrao tela.js: lista -> formulario -> "Confira antes de gravar" -> mensagem final.
+// e estorno de movimento. Entrada por nota fiscal (XML) e notas lancadas: tela_notas.js (N2, 0.0.27). Padrao tela.js: lista -> formulario -> "Confira antes de gravar" -> mensagem final.
 // Comandos de regras.js: confirmar_execucao, registrar_entrada_estoque, estornar_movimento. O estoque so cai na execucao (R6).
 // Saldo na tela = saldo_inicial + soma dos movimentos Confirmada (regras.calcularSaldos), nunca digitado. Estoque negativo so com motivo (D-055).
 // Nomes na tela, nunca IDs (D-060).
@@ -220,7 +220,9 @@
     // botoes (o "+" vira o botao do cabecalho, nav.js)
     const nova = botao('+ Lançar entrada'); nova.onclick = () => formLancamento({ tipo: 'Entrada' });
     const aj = botao('Ajuste / inventário', 'sec'); aj.onclick = () => formLancamento({ tipo: 'Ajuste positivo' });
-    alvo.appendChild(nova); alvo.appendChild(aj);
+    const porNota = botao('+ Entrada por nota (XML)', 'sec'); porNota.onclick = () => raiz.TelaNotas.entradaPorNota();
+    const notas = botao('Notas lançadas', 'sec'); notas.onclick = () => raiz.TelaNotas.listaNotas();
+    alvo.appendChild(nova); alvo.appendChild(porNota); alvo.appendChild(aj); alvo.appendChild(notas);
     const k = el('div', undefined, 'grade3 kpis');
     const kpi = (r, v, extra) => { const d = el('div', undefined, 'kpi'); d.appendChild(el('small', r)); d.appendChild(el('b', v)); if (extra) d.appendChild(el('span', extra, 'sub')); k.appendChild(d); return d; };
     kpi('PRODUTOS ATIVOS', String(ativos.length));
@@ -282,6 +284,7 @@
       colunas: [{ chave: 'ordem', rotulo: 'Data', tipo: 'num', valor: (l) => l.ordem, texto: (l) => dataBr(l.data) }, { chave: 'tipo', rotulo: 'Tipo', valor: (l) => l.tipo }, { chave: 'origem', rotulo: 'Origem', valor: (l) => l.origem },
         { chave: 'entrada', rotulo: 'Entrada', tipo: 'num', valor: (l) => l.entrada, texto: (l) => (l.entrada === null ? '' : '+' + num(l.entrada)) },
         { chave: 'saida', rotulo: 'Saída', tipo: 'num', valor: (l) => l.saida, texto: (l) => (l.saida === null ? '' : '-' + num(l.saida)) },
+        { chave: 'preco', rotulo: 'Preço unitário', tipo: 'num', valor: (l) => l.preco_unitario, texto: (l) => (l.preco_unitario === null || l.preco_unitario === undefined ? '' : 'R$ ' + Formato.num(l.preco_unitario, 4) + '/' + l.unidade) },
         { chave: 'saldo', rotulo: 'Saldo após', tipo: 'num', valor: (l) => l.saldo, texto: (l) => num(l.saldo) + u }, { chave: 'responsavel', rotulo: 'Responsável', valor: (l) => l.responsavel }, { chave: 'motivo', rotulo: 'Motivo / obs.', valor: (l) => l.motivo }],
       filtros: [{ id: 'tipo', rotulo: 'Tipo', opcoes: unicos((l) => l.tipo), teste: (l, v) => l.tipo === v },
         { id: 'sentido', rotulo: 'Sentido', opcoes: [{ valor: 'entrada', rotulo: 'Só entradas' }, { valor: 'saida', rotulo: 'Só saídas' }], teste: (l, v) => (v === 'entrada' ? l.entrada !== null : l.saida !== null) },
@@ -415,7 +418,10 @@
     };
   }
 
+  // Abre o extrato de um produto lendo tudo de novo (usado pelo detalhe da nota, tela_notas.js)
+  function abrirExtrato(idProduto) { const a = $('telaGalpao'); if (a) return abrir(a, () => { const p = T.produtos.find((x) => x.id_produto === idProduto); if (p) extrato(p); else listaGalpao(); }); }
+
   // Pecas comuns usadas tambem pela tela de tratamento de semente (tela_tratamento.js)
-  raiz.TelaEstoque = { carregar() { carregarAplicar(); carregarGalpao(); }, carregarAplicar, carregarGalpao,
+  raiz.TelaEstoque = { carregar() { carregarAplicar(); carregarGalpao(); }, carregarAplicar, carregarGalpao, abrirExtrato,
     apoio: { gravarAqui, campo, entrada, cartao, caixaNegativo, botao, num, dataBr, hoje, lerTudo } };
 })(window);

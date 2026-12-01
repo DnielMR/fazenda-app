@@ -52,6 +52,7 @@
       case 'reconectar': return 'Reconectar ao Google';
       case 'conflito': return 'Escolha qual banco manter';
       case 'erro': return s.pendente ? 'Pendente: o Drive não respondeu' : 'O Drive não respondeu';
+      case 'atualizar': return 'Atualize o app (Ctrl+F5): o banco do Drive é de versão mais nova';
       case 'desligado': return 'Drive não conectado';
       default: return 'Drive';
     }
@@ -158,11 +159,13 @@
         sincronizou(nova);
         if (reg.pendente) deNovo = true;
       } else if (acao === 'trazer') {
+        if (recusada && recusada === assinatura(meta)) { marcar('atualizar', { erro: recusadaMsg }); return 'atualizar'; } // D-084: ja recusado nesta abertura (sem copia de novo)
         marcar('recebendo');
         await o.banco.copia('trazer o banco do Drive (alterado em outro aparelho)', 'trazer');
         const bytes = await o.drive.baixar(meta.id);
         if (n0 !== mudancas || gravando) { if (gravando) { retomar = true; marcar('esperando'); } else deNovo = true; return 'adiado'; } // gravou aqui enquanto baixava: decide de novo (vira conflito)
-        await o.banco.importar(bytes); // nenhum await entre a conferencia acima e o pedido de importar
+        try { await o.banco.importar(bytes); } // nenhum await entre a conferencia acima e o pedido de importar
+        catch (e) { if (versaoNova(e)) { recusada = assinatura(meta); recusadaMsg = String(e.message || e); } throw e; }
         reg.pendente = false; sincronizou(meta);
       } else if (acao === 'conflito') {
         await o.banco.copia('conflito com o Drive: banco deste aparelho', 'conflito');
@@ -173,8 +176,12 @@
       marcar('sincronizado');
       return acao;
     }
+    // D-084: banco do Drive gravado por app mais novo -> o worker recusa (nada gravado). Nao envia nada por cima: so avisa.
+    let recusada = null, recusadaMsg = null;
+    const versaoNova = (e) => /versão mais nova do app/.test(String((e && e.message) || e));
     function falhou(e) {
-      if (e && e.codigo === 'SEM_INTERNET') marcar('sem-internet');
+      if (versaoNova(e)) marcar('atualizar', { erro: String(e.message || e) });
+      else if (e && e.codigo === 'SEM_INTERNET') marcar('sem-internet');
       else if (e && e.codigo === 'ACESSO') marcar('reconectar');
       else marcar('erro', { erro: String((e && e.message) || e) });
     }

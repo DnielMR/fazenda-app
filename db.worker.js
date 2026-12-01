@@ -4,6 +4,7 @@ import sqlite3InitModule from './lib/sqlite3.mjs';
 import { executarComando, conferirSafras, safrasComProblema, problemasNovosDeSafra, fabricaLer } from './escrita.js';
 import { conferirUnidadeEstoque, opcoesUnidadeEstoque, rotuloParteSafra, conferirJuncaoProdutos, textosDoProduto, chaveNome, vinculosNaMescla,
   textoPrecisaRefazer, RELACOES_PRODUTO, precisaCopiaDoDia, copiasParaApagar, nomeCopia, MAX_COPIAS } from './regras.js';
+import { situacaoMigracao, erroVersaoNova, migrar, aplicarMigracoes, suspenderProtecoes } from './migracao.js';
 
 const NOME = '/fazenda.db';
 let sqlite3 = null, pool = null, db = null;
@@ -13,6 +14,18 @@ function abrir() {
   db.exec('PRAGMA foreign_keys=ON');
 }
 
+// D-084: toda entrada de banco passa por aqui antes de ser usada. Mais novo que o app: recusa (nada gravado).
+// Estrutura antiga: copia de seguranca do banco como chegou (D-068) e depois a migracao (tudo ou nada, com auditoria).
+async function migrarSePreciso(origem) {
+  const s = situacaoMigracao(db);
+  if (s.maisNova) throw erroVersaoNova(s.versao, s.alvo);
+  if (!s.precisa) return null;
+  try { await fazerCopia('risco', 'antes de atualizar a estrutura do banco (' + origem + ')', { podar: false }); } catch (e) {
+    throw new Error('Não consegui guardar a cópia de segurança antes de atualizar a estrutura do banco; nada foi mudado. Feche e abra o app de novo. (' + String((e && e.message) || e) + ')');
+  }
+  return migrar(db, { origem });
+}
+
 async function iniciar() {
   if (db) return { versao: sqlite3.version.libVersion, jaAberto: true };
   sqlite3 = await sqlite3InitModule({ print: () => {}, printErr: () => {} });
@@ -20,7 +33,9 @@ async function iniciar() {
     name: 'fazenda-sah', directory: '/fazenda-sah', initialCapacity: 6
   });
   abrir();
-  return { versao: sqlite3.version.libVersion };
+  let migracao = null;
+  try { migracao = await migrarSePreciso('abrir o app'); } catch (e) { db.close(); db = null; throw e; } // mais novo que o app: nao usa (nem envia ao Drive)
+  return { versao: sqlite3.version.libVersion, migracao };
 }
 
 function listaTabelas() {
@@ -30,7 +45,8 @@ function listaTabelas() {
 
 function exportar() { return sqlite3.capi.sqlite3_js_db_export(db); }
 
-// Troca o banco por outro arquivo. Se o novo nao servir, volta ao anterior.
+// Troca o banco por outro arquivo (abrir .db, trazer do Drive, restaurar copia). Se o novo nao servir, volta ao anterior.
+// D-084: o novo passa pela migracao (mais novo que o app: recusa e o anterior continua).
 async function substituir(bytes, validar) {
   const antes = exportar();
   db.close(); db = null;
@@ -38,6 +54,7 @@ async function substituir(bytes, validar) {
     await pool.importDb(NOME, new Uint8Array(bytes));
     abrir();
     validar();
+    await migrarSePreciso('receber um banco (arquivo, Drive ou cópia)');
   } catch (e) {
     if (db) { db.close(); db = null; }
     await pool.importDb(NOME, antes);
@@ -80,6 +97,7 @@ function msgSql(e) {
   if ((x = /UNIQUE constraint failed: (\S+)/.exec(m))) return 'valor repetido: já existe outro registro igual em ' + x[1] + ' (maiúscula/minúscula e espaços nas pontas não diferenciam)';
   if ((x = /CHECK constraint failed: (.+)$/.exec(m))) return 'valor fora do permitido: ' + x[1];
   if ((x = /cannot store (\w+) value in (\w+) column (\S+)/.exec(m))) return 'tipo errado: ' + x[1] + ' em coluna ' + x[2] + ' (' + x[3] + ')';
+  if ((x = /CONSTRAINT_TRIGGER\b.*?:\s*(?:sqlite3 result code \d+:\s*)?(.+)$/.exec(m))) return x[1]; // protecao do banco (D-084)
   return m;
 }
 // problema vindo do SQLite (NOT NULL, UNIQUE, CHECK): descobre a coluna pela mensagem
@@ -483,6 +501,9 @@ function mesclar(decisoes, parcial, arquivo, usuario) {
   const saldos = db.selectArrays('SELECT id_produto, nome, saldo_atual FROM produtos').filter((r) => antesSaldo.has(r[0]) && !mesmo(antesSaldo.get(r[0])[2], r[2]))
     .map((r) => r[1] + ': ' + antesSaldo.get(r[0])[2] + ' -> ' + r[2]);
   const cascata = {}, prodMov = new Map(), vistos = new Set();
+  // D-084: a limpeza do "importar o que for válido" apaga movimentos que ESTA importacao inseriu; os gatilhos que
+  // protegem mov_estoque saem so durante ela (dentro da transacao) e voltam logo depois
+  const recolocar = !erros.length && parcial ? suspenderProtecoes(db) : null;
   if (!erros.length) {
     for (let volta = 0; volta < 20; volta++) {
       const fk = db.selectArrays('PRAGMA foreign_key_check');
@@ -502,6 +523,7 @@ function mesclar(decisoes, parcial, arquivo, usuario) {
       if (!parcial) break;
     }
   }
+  if (recolocar) recolocar();
   if (!erros.length) { // I-1: area e partes da safra Aberta tem de continuar batendo (antes do COMMIT)
     const ps = problemasNovosDeSafra(safrasAntes, safrasComProblema(db));
     if (ps.length) erro('safra_cultivos', 'A área e as partes da safra discordam depois desta atualização: ' + ps.join(' ') + ' Nas duplicidades, escolha o mesmo lado (planilha ou app) para a área e para as partes da safra dela. Nada foi gravado.');
@@ -754,6 +776,7 @@ const acoes = {
         }
       }
       if (erros.length) { db.exec('ROLLBACK'); await restaurar(); return { sucesso: false, erros, tabelas: null }; }
+      aplicarMigracoes(db, { auditoria: false }); // D-084: banco da planilha (estrutura 0) ganha o que e so do app, na mesma transacao
       const produtosComMov = [...prodMov].map(([id, n]) => ({ id, nome: ctx.nomes.get(id) || null, movimentos: n }));
       if (simular) { db.exec('ROLLBACK'); await restaurar(); return { sucesso: true, simulacao: true, erros: [], descartes, cascata, produtosComMov, avisos: ctx.avisos, tabelas: null }; }
       if (produtosComMov.length && !confirmaProdutos) {
@@ -780,6 +803,7 @@ const acoes = {
       await pool.unlink(NOME);
       abrir();
       db.exec(sql);
+      migrar(db, { auditoria: false }); // D-084: banco novo ja nasce na estrutura nova (sem linha nenhuma: continua "vazio")
     } catch (e) {
       if (db) { db.close(); db = null; }
       await pool.importDb(NOME, antes);
