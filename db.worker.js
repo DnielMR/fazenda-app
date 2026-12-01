@@ -580,7 +580,7 @@ async function fazerCopia(tipo, motivo, opc) {
   for (let n = 2; idx.some((c) => c.arquivo === arquivo); n++) arquivo = nomeCopia(agora, tipo).replace('.db', '_' + n + '.db');
   const bytes = exportar(), au = situacaoAuditoria();
   await gravarArquivo(dir, arquivo, bytes);
-  const copia = { arquivo, quando: agora, tipo, motivo: motivo || null, auditoria_n: au.n, ultima_auditoria: au.ultima, tamanho: bytes.byteLength, enviada: false };
+  const copia = { arquivo, quando: agora, tipo, motivo: motivo || null, origem: (opc && opc.origem) || null, auditoria_n: au.n, ultima_auditoria: au.ultima, tamanho: bytes.byteLength, enviada: false };
   idx.push(copia);
   await gravarIndice(dir, idx);
   const apagadas = opc && opc.podar === false ? 0 : await podarCopias(opc && opc.poupar);
@@ -589,7 +589,8 @@ async function fazerCopia(tipo, motivo, opc) {
 
 const acoes = {
   iniciar,
-  fazerCopia: async ({ tipo, motivo }) => fazerCopia(tipo === 'risco' ? 'risco' : 'diaria', motivo),
+  // origem 'conflito'/'trazer' (sincronizacao com o Drive, D-082): a mais nova de cada origem nunca sai na poda
+  fazerCopia: async ({ tipo, motivo, origem }) => fazerCopia(tipo === 'risco' ? 'risco' : 'diaria', motivo, { origem: origem === 'conflito' || origem === 'trazer' ? origem : null }),
   // M2: a copia do dia falhou e a pessoa escolheu gravar mesmo assim (confirmacao na tela): fica na auditoria
   auditarSemCopia: async ({ erro, usuario }) => {
     registrarAuditoria('Gravacao sem copia', 'Sistema', null, 'a cópia de segurança do dia falhou: ' + String(erro || '-').slice(0, 300),

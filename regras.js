@@ -77,9 +77,20 @@ export const MAX_COPIAS = 7;
 export const precisaCopiaDoDia = (copias, agora) => !(copias || []).some((c) => c.tipo === 'diaria' && String(c.quando).slice(0, 10) === String(agora).slice(0, 10));
 // Quais apagar para ficar com as `max` mais novas (a lista volta das mais velhas para as mais novas). `poupar` = nome de
 // arquivo que NUNCA sai (revisao 0.0.14 M1: a copia escolhida para restaurar); sai a mais velha das outras no lugar dela.
+// 0.0.25 (D-082, revisao achado 6): a copia mais nova feita pela sincronizacao com o Drive de cada origem ('conflito' e
+// 'trazer') tambem NUNCA sai na poda (e o banco que "perdeu"); `poupar` pode ser um nome ou uma lista de nomes.
+export function copiasDaSincronizacao(copias) {
+  const r = [];
+  for (const origem of ['conflito', 'trazer']) {
+    const c = (copias || []).filter((x) => x.origem === origem).sort((a, b) => String(a.quando).localeCompare(String(b.quando))).pop();
+    if (c) r.push(c.arquivo);
+  }
+  return r;
+}
 export function copiasParaApagar(copias, max, poupar) {
   const lim = max === undefined ? MAX_COPIAS : max, todas = copias || [];
-  const ord = todas.filter((c) => !poupar || c.arquivo !== poupar).sort((a, b) => String(a.quando).localeCompare(String(b.quando)));
+  const fica = new Set([].concat(poupar || [], copiasDaSincronizacao(todas)));
+  const ord = todas.filter((c) => !fica.has(c.arquivo)).sort((a, b) => String(a.quando).localeCompare(String(b.quando)));
   return ord.slice(0, Math.max(0, todas.length - lim));
 }
 export const nomeCopia = (agora, tipo) => 'copia_' + String(agora).replace(/[-:]/g, '').replace('T', '_').slice(0, 15) + '_' + (tipo === 'risco' ? 'risco' : 'diaria') + '.db';

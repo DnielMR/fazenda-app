@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR" data-versao="0.0.24">
+<html lang="pt-BR" data-versao="0.0.25">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -44,7 +44,7 @@
 <div class="coluna">
 <header class="topo">
   <div class="topo-nome"><b>Gestão Agrícola</b><i class="ponto"></i><span>Painel de Controle Rural</span></div>
-  <div class="topo-dir"><span class="selo-con" id="chipConexao">CONECTADO</span><span class="topo-data"><svg class="ico" aria-hidden="true"><use href="#i-agenda"/></svg><span id="dataHoje"></span></span><span class="avatar"><svg class="ico" aria-hidden="true"><use href="#i-usuario"/></svg></span></div>
+  <div class="topo-dir"><button type="button" class="selo-sinc cinza" id="indicadorSinc" title="Google Drive: toque para ver">Conferindo o Drive...</button><span class="selo-con" id="chipConexao">CONECTADO</span><span class="topo-data"><svg class="ico" aria-hidden="true"><use href="#i-agenda"/></svg><span id="dataHoje"></span></span><span class="avatar"><svg class="ico" aria-hidden="true"><use href="#i-usuario"/></svg></span></div>
 </header>
 <main class="conteudo" id="conteudo">
 <div class="tela" data-tela="inicio" hidden>
@@ -207,10 +207,29 @@
     <div class="c-cab"><span class="c-ic azul"><svg class="ico" aria-hidden="true"><use href="#i-nuvem"/></svg></span><div><h2>Google Drive</h2><p class="sub" style="margin:0">Pasta do app com o banco e as cópias de segurança</p></div><span class="selo" id="chipDrive">SEM LOGIN</span></div>
     <div class="tiles">
       <div class="tile"><small>CONTA VINCULADA</small><b id="tileConta">não entrou</b></div>
-      <div class="tile"><small>PASTA DE DESTINO</small><b id="tilePasta">-</b></div>
-      <div class="tile"><small>ÚLTIMA CÓPIA</small><b id="tileCopia">-</b></div>
+      <div class="tile"><small>SITUAÇÃO</small><b id="tileSinc">-</b></div>
+      <div class="tile"><small>ÚLTIMA SINCRONIZAÇÃO</small><b id="tileUltimaSinc">ainda não</b></div>
       <div class="tile"><small>BANCO NESTE APARELHO</small><b id="tileBanco">-</b></div>
     </div>
+    <p class="sub">É automático: o app confere o Drive ao abrir e envia sozinho cada gravação (alguns segundos depois). Sem internet, as mudanças ficam guardadas aqui e vão quando a internet voltar. O acesso ao Google vence a cada 1 hora: aí aparece "Reconectar ao Google" no topo (1 toque) e nada se perde enquanto isso.</p>
+    <div id="sincConflito" class="faixa aviso" hidden>
+      <b>O banco mudou neste aparelho e no Drive (outro aparelho).</b> Escolha qual manter. O outro não se apaga: vira cópia de segurança.
+      <div><button type="button" id="btnManterAparelho">Manter o deste aparelho</button> <button type="button" class="sec" id="btnManterDrive">Manter o do Drive</button></div>
+    </div>
+    <dl><dt>Conta</dt><dd id="conta">não entrou</dd></dl>
+    <button type="button" id="btnSincronizar" disabled>Sincronizar agora</button>
+    <button type="button" id="btnEntrar">Entrar com o Google</button>
+    <button type="button" id="btnReconectar" hidden>Reconectar ao Google</button>
+    <button type="button" class="sec" id="btnSair" hidden>Sair</button>
+    <details id="driveAvancado" class="avancado">
+      <summary>Avançado (só se precisar)</summary>
+      <p class="sub">Troca manual de um banco pelo outro. Use só se alguém pedir; o normal é deixar automático.</p>
+      <p class="sub"><b>Enviar banco para o Drive</b>: substitui o banco do Drive pelo deste aparelho (o do Drive fica guardado como cópia na mesma pasta).</p>
+      <button type="button" class="sec" id="btnBancoEnviar" disabled>Enviar banco para o Drive</button>
+      <p class="sub"><b>Receber banco do Drive</b>: substitui o banco deste aparelho pelo do Drive (o deste aparelho fica numa cópia de segurança).</p>
+      <button type="button" class="sec" id="btnBancoReceber" disabled>Receber banco do Drive</button>
+      <p class="sub" style="margin:8px 0 0">Endereço do app cadastrado no Google: <code id="origem"></code></p>
+    </details>
   </section>
   <div class="duas-col">
 <section>
@@ -223,24 +242,9 @@
     </dl>
     <button class="sec" id="btnPersistir">Pedir armazenamento persistente</button>
   </section>
-<section>
-    <h2>2. Conta Google</h2>
-    <dl><dt>Conta</dt><dd id="conta">não entrou</dd></dl>
-    <p class="sub" style="margin:8px 0 0">Origem a cadastrar no Google: <code id="origem"></code></p>
-    <button id="btnEntrar">Entrar com o Google</button>
-    <button class="sec" id="btnSair" hidden>Sair</button>
-  </section>
-<section>
-    <h2>3. Arquivo na pasta do app (Google Drive)</h2>
-    <button id="btnTextoGravar" disabled>Gravar arquivo de teste</button>
-    <button class="sec" id="btnTextoLer" disabled>Ler arquivo de teste</button>
-    <pre id="resultado"></pre>
-  </section>
   <section>
     <h2>Banco SQLite neste aparelho</h2>
     <dl><dt>Motor</dt><dd id="sqlite">iniciando...</dd><dt>Conteúdo</dt><dd id="linhas">-</dd></dl>
-    <button class="sec" id="btnBancoEnviar" disabled>Enviar banco para o Drive</button>
-    <button class="sec" id="btnBancoReceber" disabled>Receber banco do Drive</button>
   </section>
 <section>
     <h2>Registro do que aconteceu</h2>
@@ -294,6 +298,7 @@
 <script src="tela_tratamento.js"></script>
 <script src="tela_painel.js"></script>
 <script src="historico.js"></script>
+<script src="sincronizar.js"></script>
 <script src="nav.js"></script>
 <script src="app.js"></script>
 </body>

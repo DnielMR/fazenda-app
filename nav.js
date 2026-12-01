@@ -68,8 +68,8 @@
     texto('tileConta', conta); texto('tilePasta', (raiz.APP_CONFIG || {}).PASTA || '-');
     texto('tileCopia', ultimaCopia ? dataBR(ultimaCopia) : 'ainda não há');
     texto('tileBanco', (($('sqlite') || {}).textContent || '-').replace(/ \(guardado no aparelho\)/, '') + ' | ' + (($('linhas') || {}).textContent || '-'));
-    const logado = conta !== 'não entrou';
-    const ch = $('chipDrive'); if (ch) { ch.textContent = logado ? 'CONECTADO' : 'SEM LOGIN'; ch.style.background = logado ? '' : 'var(--alerta-sup)'; ch.style.color = logado ? '' : 'var(--alerta)'; }
+    const vencido = /acesso vencido/.test(conta), logado = conta !== 'não entrou' && !vencido; // 0.0.25 (D-082): acesso de 1 h vencido
+    const ch = $('chipDrive'); if (ch) { ch.textContent = vencido ? 'RECONECTAR' : (logado ? 'CONECTADO' : 'SEM LOGIN'); ch.style.background = logado ? '' : 'var(--alerta-sup)'; ch.style.color = logado ? '' : 'var(--alerta)'; }
   }
   ['conta', 'sqlite', 'linhas'].forEach((id) => { const e = $(id); if (e) new MutationObserver(sincronizarTiles).observe(e, { childList: true, characterData: true, subtree: true }); });
 

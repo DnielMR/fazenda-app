@@ -1,8 +1,8 @@
 // Prototipo: prova tres coisas no iPhone e no PC (textos com acento desde a 0.0.9, P-32; padrao de tela em tela.js, D-059)
-// 1) login Google  2) ler/gravar arquivo numa pasta do Google Drive
-// 3) banco SQLite local no aparelho, com envio e recebimento via Drive.
+// 1) login Google  2) banco SQLite local no aparelho
+// 3) sincronizacao automatica do banco com a pasta do app no Google Drive (0.0.25, D-082: sincronizar.js).
 (function () {
-  const VERSAO_APP = '0.0.24'; // mudar junto com index.html, config.js e sw.js
+  const VERSAO_APP = '0.0.25'; // mudar junto com index.html, config.js e sw.js
   const cfg = window.APP_CONFIG;
   const $ = (id) => document.getElementById(id);
 
@@ -43,7 +43,7 @@
     const antes = btn.textContent, estavaOff = btn.disabled;
     btn.disabled = true; btn.textContent = enquanto;
     try { await fn(); } catch (e) { falha(e); }
-    finally { btn.textContent = antes; btn.disabled = estavaOff; if (btn.id.indexOf('Banco') > 0 || btn.id.indexOf('Texto') > 0) atualizarConta($('conta').textContent); }
+    finally { btn.textContent = antes; btn.disabled = estavaOff; if (btn.id.indexOf('Banco') > 0 || btn.id === 'btnSincronizar') atualizarConta(rotuloConta); }
   }
   const falha = (e) => log('ERRO: ' + Tela.erroSimples(e), 'erro'); // erro tecnico vira portugues simples (tela.js)
 
@@ -72,17 +72,24 @@
   // ---------- Login Google ----------
   // O acesso dura cerca de 1 hora. Fica guardado neste aparelho ate vencer, para o F5 nao deslogar.
   // Vale so para a pasta criada pelo app (escopo drive.file) e expira sozinho.
-  const CHAVE = 'gestao_acesso_google';
-  let acesso = null, validoAte = 0, rotuloConta = '', cliente = null, pedidoPendente = null;
+  // 0.0.25 (D-082): a conta fica lembrada (CHAVE_CONTA) depois que o acesso vence, para oferecer "Reconectar ao Google" ao abrir.
+  const CHAVE = 'gestao_acesso_google', CHAVE_CONTA = 'gestao_conta_google';
+  let acesso = null, validoAte = 0, rotuloConta = '', jaEntrou = false, cliente = null, pedidoPendente = null;
   $('origem').textContent = location.origin;
   function guardarAcesso() {
-    try { localStorage.setItem(CHAVE, JSON.stringify({ acesso, validoAte, rotuloConta })); } catch (e) { /* sem armazenamento: segue so em memoria */ }
+    jaEntrou = true;
+    try {
+      localStorage.setItem(CHAVE, JSON.stringify({ acesso, validoAte, rotuloConta }));
+      localStorage.setItem(CHAVE_CONTA, JSON.stringify({ rotuloConta }));
+    } catch (e) { /* sem armazenamento: segue so em memoria */ }
   }
-  function esquecerAcesso() { try { localStorage.removeItem(CHAVE); } catch (e) { /* nada */ } }
+  function esquecerAcesso(tudo) { try { localStorage.removeItem(CHAVE); if (tudo) localStorage.removeItem(CHAVE_CONTA); } catch (e) { /* nada */ } }
   function restaurarAcesso() {
     try {
+      const c = JSON.parse(localStorage.getItem(CHAVE_CONTA) || 'null');
+      if (c) { jaEntrou = true; rotuloConta = c.rotuloConta || ''; }
       const d = JSON.parse(localStorage.getItem(CHAVE) || 'null');
-      if (d && d.acesso && Date.now() < d.validoAte) { acesso = d.acesso; validoAte = d.validoAte; rotuloConta = d.rotuloConta || ''; return true; }
+      if (d && d.acesso && Date.now() < d.validoAte) { acesso = d.acesso; validoAte = d.validoAte; rotuloConta = d.rotuloConta || rotuloConta; jaEntrou = true; return true; }
       esquecerAcesso();
     } catch (e) { /* ignora */ }
     return false;
@@ -91,10 +98,12 @@
   function configurado() { return cfg.CLIENT_ID.indexOf('COLE_AQUI') !== 0; }
 
   function conectado() { return !!acesso && Date.now() < validoAte; }
+  const situacaoAcesso = () => (conectado() ? 'ok' : (jaEntrou ? 'vencido' : 'nunca'));
   function atualizarConta(rotulo) {
-    $('conta').textContent = conectado() ? (rotulo || 'conectado') : 'não entrou';
-    ['btnTextoGravar', 'btnTextoLer', 'btnBancoEnviar', 'btnBancoReceber'].forEach((id) => { $(id).disabled = !conectado(); });
-    $('btnEntrar').hidden = conectado(); $('btnSair').hidden = !conectado();
+    const s = situacaoAcesso();
+    $('conta').textContent = s === 'ok' ? (rotulo || rotuloConta || 'conectado') : (s === 'vencido' ? (rotuloConta || 'conta Google') + ' (acesso vencido)' : 'não entrou');
+    ['btnBancoEnviar', 'btnBancoReceber', 'btnSincronizar'].forEach((id) => { $(id).disabled = s !== 'ok'; });
+    $('btnEntrar').hidden = s !== 'nunca'; $('btnReconectar').hidden = s !== 'vencido'; $('btnSair').hidden = s === 'nunca';
   }
 
   function criarCliente() {
@@ -124,90 +133,52 @@
   }
   async function token() {
     // Pedir login fora de um toque seria bloqueado pelo navegador (popup); por isso so avisamos.
-    if (!conectado()) { atualizarConta(); throw new Error('O acesso expirou (dura cerca de 1 hora). Toque em "Entrar com o Google" de novo.'); }
+    if (!conectado()) {
+      atualizarConta(); if (sinc) sinc.conferir();
+      const x = new Error('O acesso ao Google venceu (dura cerca de 1 hora). Toque em "Reconectar ao Google".'); x.codigo = 'ACESSO'; throw x;
+    }
     return acesso;
   }
 
+  async function rotuloDaConta() {
+    try {
+      const r = await fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', { headers: { Authorization: 'Bearer ' + acesso } });
+      if (r.ok) return (await r.json()).user.emailAddress;
+    } catch (e) { /* so o rotulo */ }
+    return rotuloConta || 'conectado';
+  }
   $('btnEntrar').onclick = async () => {
     if (!configurado()) return log('Falta colocar o ID do cliente em config.js (veja LEIA-ME.md, passo 2).', 'erro');
     try {
       await pedirAcesso('select_account');
-      let nome = 'conectado';
-      try {
-        const r = await fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', { headers: { Authorization: 'Bearer ' + acesso } });
-        if (r.ok) nome = (await r.json()).user.emailAddress;
-      } catch (e) { /* so o rotulo */ }
-      rotuloConta = nome; guardarAcesso();
-      atualizarConta(nome); log('Entrou: ' + nome, 'ok');
+      rotuloConta = await rotuloDaConta(); guardarAcesso();
+      atualizarConta(rotuloConta); log('Entrou: ' + rotuloConta, 'ok');
+      if (sinc) sinc.sincronizar();
     } catch (e) { falha(e); }
   };
+  // Reconectar (1 clique): prompt vazio = nao pede a conta de novo se o Google ja conhece a pessoa
+  async function reconectar() {
+    if (!configurado()) return;
+    try {
+      await pedirAcesso('');
+      if (!rotuloConta) rotuloConta = await rotuloDaConta();
+      guardarAcesso(); atualizarConta(rotuloConta);
+      log('Reconectado ao Google.', 'ok');
+      if (sinc) sinc.sincronizar();
+    } catch (e) { log('Não reconectou: ' + Tela.erroSimples(e) + '. Se continuar, use "Sair" e "Entrar com o Google".', 'erro'); }
+  }
+  $('btnReconectar').onclick = reconectar;
   $('btnSair').onclick = () => {
     if (acesso && typeof google !== 'undefined') google.accounts.oauth2.revoke(acesso, () => {});
-    acesso = null; validoAte = 0; rotuloConta = ''; esquecerAcesso(); atualizarConta(); log('Saiu (acesso revogado).');
+    acesso = null; validoAte = 0; rotuloConta = ''; jaEntrou = false; esquecerAcesso(true); atualizarConta();
+    if (sinc) sinc.esquecer();
+    log('Saiu (acesso revogado). O banco continua neste aparelho; não vai mais para o Drive até entrar de novo.');
   };
 
-  // ---------- Google Drive (pasta do app) ----------
-  const API = 'https://www.googleapis.com/drive/v3/files';
-  const UP = 'https://www.googleapis.com/upload/drive/v3/files';
-  let pastaId = null;
-
-  async function drive(url, opcoes) {
-    const t = await token();
-    const r = await fetch(url, Object.assign({}, opcoes, {
-      headers: Object.assign({ Authorization: 'Bearer ' + t }, (opcoes && opcoes.headers) || {})
-    }));
-    if (!r.ok) {
-      let det = ''; try { det = (await r.json()).error.message; } catch (e) { /* sem corpo */ }
-      throw new Error('Drive respondeu ' + r.status + (det ? ': ' + det : ''));
-    }
-    return r;
-  }
-  async function achar(nome, paiId) {
-    const q = "name='" + nome.replace(/'/g, "\\'") + "' and trashed=false" + (paiId ? " and '" + paiId + "' in parents" : " and mimeType='application/vnd.google-apps.folder'");
-    const r = await drive(API + '?fields=files(id,name,modifiedTime,size)&q=' + encodeURIComponent(q));
-    return (await r.json()).files[0] || null;
-  }
-  async function pasta() {
-    if (pastaId) return pastaId;
-    let f = await achar(cfg.PASTA, null);
-    if (!f) {
-      const r = await drive(API + '?fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: cfg.PASTA, mimeType: 'application/vnd.google-apps.folder' }) });
-      f = await r.json();
-    }
-    return (pastaId = f.id);
-  }
-  async function enviar(nome, corpo) {
-    const pai = await pasta();
-    const ex = await achar(nome, pai);
-    if (ex) return drive(UP + '/' + ex.id + '?uploadType=media', { method: 'PATCH', headers: { 'Content-Type': 'application/octet-stream' }, body: corpo });
-    const lim = 'fazenda' + Date.now();
-    const meta = JSON.stringify({ name: nome, parents: [pai] });
-    const partes = new Blob([
-      '--' + lim + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + meta + '\r\n',
-      '--' + lim + '\r\nContent-Type: application/octet-stream\r\n\r\n', corpo, '\r\n--' + lim + '--'
-    ]);
-    return drive(UP + '?uploadType=multipart', { method: 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + lim }, body: partes });
-  }
-  async function receber(nome) {
-    const pai = await pasta();
-    const ex = await achar(nome, pai);
-    if (!ex) throw new Error('Arquivo ' + nome + ' ainda não existe no Drive.');
-    return drive(API + '/' + ex.id + '?alt=media');
-  }
-
-  $('btnTextoGravar').onclick = () => tarefa($('btnTextoGravar'), 'Gravando...', async () => {
-    const doc = { gravadoEm: new Date().toISOString(), aparelho: navigator.userAgent.slice(0, 80) };
-    await enviar(cfg.ARQUIVO_TEXTO, JSON.stringify(doc));
-    $('resultado').textContent = 'Gravado no Drive as ' + new Date().toLocaleTimeString('pt-BR');
-    log('Gravei ' + cfg.ARQUIVO_TEXTO + ' na pasta "' + cfg.PASTA + '" do Drive.', 'ok');
-  });
-  $('btnTextoLer').onclick = () => tarefa($('btnTextoLer'), 'Lendo...', async () => {
-    const r = await receber(cfg.ARQUIVO_TEXTO);
-    const txt = await r.text();
-    $('resultado').textContent = 'Lido do Drive: ' + txt;
-    log('Li ' + cfg.ARQUIVO_TEXTO + ' do Drive.', 'ok');
-  });
+  // ---------- Google Drive (pasta do app) e sincronizacao automatica (0.0.25, D-082: sincronizar.js) ----------
+  const driveCli = window.Sincronizar.clienteDrive({ fetch: (u, o) => fetch(u, o), token, pasta: cfg.PASTA, arquivo: cfg.ARQUIVO_BANCO });
+  const enviar = (nome, corpo) => driveCli.enviarArquivo(nome, corpo);
+  let sinc = null; // montado depois do banco (mais abaixo)
 
   // ---------- Banco SQLite no aparelho ----------
   let worker = null, seq = 0; const pend = {};
@@ -282,6 +253,7 @@
       bancoAbriu();
       mostrarTabelas(await chamar('tabelas'));
       log('Banco local aberto.', 'ok');
+      if (sinc) olhar(); // D-082: ao abrir, compara com o Drive e decide sozinho
     } catch (e) {
       $('sqlite').textContent = 'não abriu';
       if (/Access Handle|NoModificationAllowed|locked/i.test(String(e && e.message))) {
@@ -298,6 +270,7 @@
     if (!confirm('Abrir "' + f.name + '" SUBSTITUI o banco deste aparelho. Continuar?')) return;
     await tarefa($('btnAbrirDb'), 'Abrindo...', async () => {
       mostrarTabelas(await chamar('importar', { bytes: await f.arrayBuffer() }));
+      if (sinc) sinc.mudou();
       log('Banco "' + f.name + '" aberto neste aparelho.', 'ok');
     });
   };
@@ -413,6 +386,7 @@
       return;
     }
     mostrarTabelas(r.tabelas);
+    if (sinc) sinc.mudou();
     const com = r.tabelas.filter((t) => t.linhas > 0);
     const txt = ['Importado de "' + leitura.nome + '": ' + com.reduce((s, t) => s + t.linhas, 0) + ' linhas em ' + com.length + ' tabelas.']
       .concat(com.map((t) => t.nome + ': ' + t.linhas));
@@ -481,15 +455,24 @@
     log('Cópia baixada: fazenda_' + c.arquivo, 'ok');
   }
   async function restaurarCopia(c) {
-    const r = await chamar('restaurarCopia', { arquivo: c.arquivo, usuario: rotuloConta || 'app web' });
+    if (sinc) sinc.vaiGravar();
+    let r;
+    try { r = await chamar('restaurarCopia', { arquivo: c.arquivo, usuario: rotuloConta || 'app web' }); } finally { if (sinc) sinc.acabouGravar(); }
     mostrarTabelas(r.tabelas);
+    if (sinc) sinc.mudou();
     log('Cópia de ' + dataBR(c.quando) + ' restaurada. O banco de antes ficou guardado na cópia de ' + (r.salva ? dataBR(r.salva.quando) : '-') + '.', 'ok');
     enviarCopiasAoDrive();
     return r;
   }
   // Grava uma SEQUENCIA de comandos (regras.js): antes garante a copia do DIA (D-068; {backup:false} desliga, so para teste) e
   // para no primeiro que falhar. Cada comando e tudo-ou-nada no worker; comando repetido (mesmo idComando) e ignorado.
+  // D-082 (revisao 0.0.25, achado 1): avisa o sincronizador no comeco e no fim de toda gravacao; enquanto grava, nada vem do Drive por cima
   async function executarComandos(comandos, opc) {
+    const vigia = !!(sinc && comandos.length);
+    if (vigia) sinc.vaiGravar();
+    try { return await gravarComandos(comandos, opc); } finally { if (vigia) sinc.acabouGravar(); }
+  }
+  async function gravarComandos(comandos, opc) {
     const o = Object.assign({ backup: true }, opc);
     // M2: copia do dia falhou -> nada grava e a tela oferece "Gravar mesmo assim, sem cópia hoje" (o.semCopia = erro da copia)
     if (o.backup && comandos.length && !o.semCopia) {
@@ -510,6 +493,7 @@
       log('Gravado SEM a cópia de segurança do dia (escolha registrada no histórico).', 'erro');
     }
     const parou = resultados.findIndex((r) => !r.sucesso);
+    if (sinc && resultados.some((r) => r.sucesso && !r.repetido)) sinc.mudou(); // D-082: vai ao Drive sozinho (espera ~5 s)
     return { resultados, parouEm: parou >= 0 ? parou : null };
   }
   window.appFazenda = { chamar, executarComandos, baixarBackup, baixarCopia, restaurarCopia, enviarCopiasAoDrive }; // tela.js (Tela.gravar), historico.js, testes e fases seguintes
@@ -611,6 +595,7 @@
         log('Atualização recusada: ' + m.erros.length + ' problema(s).', 'erro'); return;
       }
       mostrarTabelas(m.tabelas);
+      if (sinc) sinc.mudou();
       const txt = ['Atualização concluída com "' + leitura.nome + '".'];
       m.contagem.filter((c) => c.inseridos + c.atualizados + c.mantidos + c.bloqueados > 0).forEach((c) => txt.push((NOME_TABELA[c.tabela] || c.tabela) + ': ' + c.inseridos + ' inserido(s), ' + c.atualizados + ' atualizado(s) pela planilha, ' + c.mantidos + ' mantido(s) do app'));
       if (m.fichas && m.fichas.length) {
@@ -666,19 +651,80 @@
     if (!confirm('Criar um banco VAZIO (só o esquema) SUBSTITUI o banco deste aparelho. Continuar?')) return;
     const sql = await (await fetch('./esquema.sql', { cache: 'no-store' })).text();
     mostrarTabelas(await chamar('vazio', { sql }));
+    if (sinc) sinc.mudou();
     log('Banco vazio criado com o esquema.', 'ok');
   });
+  // Bloco "Avancado" (D-082): troca manual, com as mesmas copias antes da sincronizacao automatica (nada se apaga)
   $('btnBancoEnviar').onclick = () => tarefa($('btnBancoEnviar'), 'Enviando...', async () => {
-    const bytes = await chamar('exportar');
-    await enviar(cfg.ARQUIVO_BANCO, bytes);
-    log('Enviei o banco (' + bytes.byteLength + ' bytes) para o Drive.', 'ok');
+    if (!confirm('Isto SUBSTITUI o banco que está no Drive pelo deste aparelho. O do Drive fica guardado como cópia na mesma pasta. Continuar?')) return;
+    await sinc.forcar('aparelho');
+    log('Banco deste aparelho enviado ao Drive (o anterior do Drive ficou guardado como cópia).', 'ok');
   });
   $('btnBancoReceber').onclick = () => tarefa($('btnBancoReceber'), 'Recebendo...', async () => {
-    if (!confirm('Isto SUBSTITUI o banco deste aparelho pelo do Drive. Continuar?')) return;
-    const r = await receber(cfg.ARQUIVO_BANCO);
-    mostrarTabelas(await chamar('importar', { bytes: await r.arrayBuffer() }));
-    log('Banco do Drive carregado neste aparelho.', 'ok');
+    if (!confirm('Isto SUBSTITUI o banco deste aparelho pelo do Drive. O deste aparelho fica guardado numa cópia de segurança. Continuar?')) return;
+    await sinc.forcar('drive');
+    log('Banco do Drive carregado neste aparelho (o anterior ficou numa cópia de segurança).', 'ok');
   });
+
+  // ---------- Sincronizacao automatica (D-082) ----------
+  const CHAVE_SINC = 'gestao_sincronizacao_drive';
+  const irDrive = () => { if (location.hash !== '#/banco') location.hash = '#/banco'; else { const sec = $('cfg-drive'); if (sec) sec.scrollIntoView(); } };
+  sinc = window.Sincronizar.criar({
+    drive: driveCli,
+    banco: {
+      exportar: () => chamar('exportar'),
+      importar: async (bytes) => { mostrarTabelas(await chamar('importar', { bytes })); },
+      vazio: async () => (await chamar('tabelas')).reduce((s, t) => s + t.linhas, 0) === 0,
+      copia: async (motivo, origem) => {
+        const r = await chamar('fazerCopia', { tipo: 'risco', motivo, origem }); // origem: a poda nunca apaga a mais nova (achado 6)
+        if (r.criada) { log('Cópia de segurança guardada no aparelho antes de: ' + motivo + '.', 'ok'); enviarCopiasAoDrive(); }
+        if (window.TelaHistorico) window.TelaHistorico.carregar();
+        return r;
+      }
+    },
+    guardar: {
+      ler: () => { try { return JSON.parse(localStorage.getItem(CHAVE_SINC) || 'null'); } catch (e) { return null; } },
+      gravar: (r) => { try { localStorage.setItem(CHAVE_SINC, JSON.stringify(r)); } catch (e) { /* so em memoria */ } }
+    },
+    acesso: situacaoAcesso,
+    online: () => navigator.onLine !== false,
+    aoMudar: mostrarSincronizacao
+  });
+  // Indicador do topo + quadro do Drive em Configuracoes
+  const CLASSE_SINC = { conflito: ' alerta', reconectar: ' alerta', erro: ' alerta', 'sem-internet': ' aviso', desligado: ' cinza' };
+  const minuscula = (t) => t.charAt(0).toLowerCase() + t.slice(1);
+  function mostrarSincronizacao(s) {
+    const ind = $('indicadorSinc');
+    if (ind) { ind.textContent = s.texto; ind.className = 'selo-sinc' + (CLASSE_SINC[s.tipo] || ''); }
+    const t = $('tileSinc'); if (t) t.textContent = s.texto;
+    const u = $('tileUltimaSinc');
+    if (u) u.textContent = s.ultimaSinc ? new Date(s.ultimaSinc).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : 'ainda não';
+    const box = $('sincConflito');
+    if (box) {
+      box.hidden = s.tipo !== 'conflito';
+      if (s.tipo === 'conflito' && s.conflito) {
+        $('btnManterAparelho').textContent = 'Manter ' + minuscula(s.conflito.aparelho);
+        $('btnManterDrive').textContent = 'Manter ' + minuscula(s.conflito.drive);
+      }
+    }
+    if (s.tipo === 'erro' && s.erro) log('Sincronização com o Drive: ' + Tela.erroSimples(s.erro) + ' (as mudanças continuam neste aparelho; tento de novo depois).');
+    atualizarConta(rotuloConta);
+  }
+  $('indicadorSinc').onclick = () => { if (situacaoAcesso() === 'vencido') reconectar(); irDrive(); };
+  $('btnSincronizar').onclick = () => tarefa($('btnSincronizar'), 'Sincronizando...', () => sinc.sincronizar());
+  const escolha = (qual, btn, rot) => () => tarefa(btn, 'Trocando...', async () => { await sinc.escolher(qual); log(rot, 'ok'); });
+  $('btnManterAparelho').onclick = escolha('aparelho', $('btnManterAparelho'), 'Mantido o banco deste aparelho e enviado ao Drive. O que estava no Drive ficou guardado como cópia na pasta do app.');
+  $('btnManterDrive').onclick = escolha('drive', $('btnManterDrive'), 'Mantido o banco do Drive. O deste aparelho ficou numa cópia de segurança (Histórico de mudanças).');
+  // Quando sincronizar sozinho: ao abrir (depois do banco), ao voltar a internet, ao voltar para o app e a cada minuto (acesso venceu?)
+  let ultimaOlhada = 0;
+  function olhar() { ultimaOlhada = Date.now(); return sinc.sincronizar(); }
+  window.addEventListener('online', () => bancoPronto.then(olhar, () => {}));
+  window.addEventListener('offline', () => sinc.conferir());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - ultimaOlhada > 60000) bancoPronto.then(olhar, () => {}); });
+  setInterval(() => {
+    const pre = sinc.conferir(), tipo = sinc.situacao().tipo;
+    if (pre === 'consultar' && sinc.registro().pendente && (tipo === 'sem-internet' || tipo === 'erro')) bancoPronto.then(olhar, () => {});
+  }, 60000);
 
   // ---------- Offline ----------
   if ('serviceWorker' in navigator) {
@@ -692,6 +738,7 @@
   mostrarAparelho();
   if (restaurarAcesso()) log('Login anterior ainda vale (até ' + new Date(validoAte).toLocaleTimeString('pt-BR') + ').', 'ok');
   atualizarConta(rotuloConta);
+  sinc.conferir(); // indicador ja certo antes do banco abrir (ex.: "Reconectar ao Google")
   if (!configurado()) log('Falta colocar o ID do cliente em config.js (veja LEIA-ME.md, passo 2).', 'erro');
   // Trava de UMA aba/janela (Web Locks): quem chega depois recebe aviso e nao abre o banco (A43). O bloqueio some sozinho ao fechar a aba.
   function travarUmaAba() {

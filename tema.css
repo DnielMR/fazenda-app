@@ -233,3 +233,9 @@ table.tab thead th { background:var(--bg); position:sticky; top:0; }
 table.tab tbody tr:hover { background:var(--hover); }
 button.tab-ord { background:none; border:0; box-shadow:none; min-height:0; padding:0; margin:0; color:var(--mut); font-size:13px; font-weight:600; cursor:pointer; }
 button.tab-nome { background:none; border:0; box-shadow:none; min-height:0; padding:0; margin:0; color:var(--verde-2); font-size:14px; font-weight:600; text-align:left; text-decoration:underline; cursor:pointer; }
+/* 0.0.25 (D-082): indicador da sincronizacao com o Drive (topo) e bloco Avancado */
+button.selo-sinc { min-height:0; margin:0; box-shadow:none; padding:4px 12px; border-radius:999px; border:0; background:var(--verde-sup); color:var(--verde); font:inherit; font-size:12px; font-weight:600; white-space:nowrap; cursor:pointer; }
+button.selo-sinc.aviso, button.selo-sinc.alerta { background:var(--alerta-sup); color:var(--alerta); }
+button.selo-sinc.alerta { outline:1px solid var(--alerta); }
+button.selo-sinc.cinza { background:var(--sup2); color:var(--mut); }
+details.avancado { margin-top:12px; } details.avancado summary { cursor:pointer; font-weight:600; }
