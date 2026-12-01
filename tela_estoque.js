@@ -9,7 +9,8 @@
   const chamar = (acao, dados) => raiz.appFazenda.chamar(acao, dados);
   const $ = (id) => document.getElementById(id);
   const el = (tag, txt, cls) => Tela.el(tag, txt, cls);
-  const num = (n) => (n === null || n === undefined || n === '' ? '' : String(Math.round(Number(n) * 1e6) / 1e6).replace('.', ','));
+  const num = (n) => Formato.num(n); // so para mostrar (milhar com ponto, D-081)
+  const numC = (n) => Formato.campo(n); // para preencher campo de digitar (sem milhar)
   const dataBr = (t) => { const m = String(t || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[3] + '/' + m[2] + '/' + m[1] : ''; };
   const hoje = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
   const ordNome = (a, b) => String(a).localeCompare(String(b), 'pt-BR', { numeric: true });
@@ -110,10 +111,17 @@
       const ar = T.aplicacao_areas.filter((a) => a.id_aplicacao === fc.id_aplicacao);
       const sds = T.aplicacao_saidas.filter((s) => s.id_aplicacao === fc.id_aplicacao && s.situacao !== 'Cancelada');
       const falta = Math.max(0, ...sds.map((s) => s.hectares - haFeitos(s)));
-      return { ficha: fc, titulo: 'Ficha ' + Tela.numeroFicha(fc.numero) + ' - ' + (ar.map((a) => a.area_nome + (a.parte ? ' (' + a.parte + ')' : '')).join(', ') || 'sem área'),
-        detalhe: fc.situacao + (fc.situacao === 'Parcialmente executada' ? ' (faltam ' + num(falta) + ' ha)' : '') + ' | safra ' + fc.safra + ' | emitida ' + dataBr(fc.data_emissao) + ' | ' + sds.map((s) => s.produto_nome).join(', ') };
+      return { ficha: fc, talhao: ar.map((a) => a.area_nome + (a.parte ? ' (' + a.parte + ')' : '')).join(', ') || 'sem área', falta: fc.situacao === 'Parcialmente executada' ? falta : null, produtos: sds.map((s) => s.produto_nome).join(', ') };
     });
-    Tela.lista({ alvo: lista, itens, rotuloBusca: 'Buscar ficha por número, área, produto...', vazio: 'Nenhuma ficha esperando execução. Emita a ficha na aba Fichas.', aoEscolher: (it) => formExecutar(it.ficha) });
+    const unicos = (f) => [...new Set(itens.map(f))].sort(ordNome).map((v) => ({ valor: v, rotulo: String(v) }));
+    Tela.tabela({ alvo: lista, itens, rotuloBusca: 'Buscar ficha por número, área, produto...', vazio: 'Nenhuma ficha esperando execução. Emita a ficha na aba Fichas.', aoEscolher: (it) => formExecutar(it.ficha), ordemInicial: { chave: 'numero', dir: -1 },
+      colunas: [{ chave: 'numero', rotulo: 'Ficha', tipo: 'num', nome: true, valor: (it) => it.ficha.numero, texto: (it) => Tela.numeroFicha(it.ficha.numero) }, { chave: 'talhao', rotulo: 'Talhão', valor: (it) => it.talhao },
+        { chave: 'safra', rotulo: 'Safra', valor: (it) => it.ficha.safra }, { chave: 'data', rotulo: 'Emitida', valor: (it) => it.ficha.data_emissao, texto: (it) => dataBr(it.ficha.data_emissao) },
+        { chave: 'produtos', rotulo: 'Produtos', valor: (it) => it.produtos }, { chave: 'falta', rotulo: 'Faltam', tipo: 'num', valor: (it) => it.falta, texto: (it) => (it.falta === null ? '' : num(it.falta) + ' ha') },
+        { chave: 'situacao', rotulo: 'Situação', valor: (it) => it.ficha.situacao }],
+      filtros: [{ id: 'situacao', rotulo: 'Situação', opcoes: unicos((it) => it.ficha.situacao), teste: (it, v) => it.ficha.situacao === v },
+        { id: 'safra', rotulo: 'Safra', opcoes: unicos((it) => it.ficha.safra), teste: (it, v) => String(it.ficha.safra) === v },
+        { id: 'talhao', rotulo: 'Talhão', opcoes: unicos((it) => it.talhao), teste: (it, v) => it.talhao === v }] });
   }
 
   function formExecutar(ficha, focoSaida) {
@@ -136,7 +144,7 @@
     const resp = entrada(ultimoResp); resp.maxLength = 200; campo(c1, 'Operador responsável *', resp);
     // 2. area efetiva
     const c2 = cartao(form, 'i-talhao', 'verde', '2. Área efetiva', 'Área prevista da ficha: ' + num(prevista) + ' ha. Restante: ' + num(falta) + ' ha.');
-    const haTodos = entrada(num(falta), 'text', true); campo(c2, 'Área efetivamente aplicada (ha)', haTodos, 'Vale para todos os produtos abaixo (pode mudar linha por linha). Menos que o restante = execução parcial; o resto fica para outra etapa.');
+    const haTodos = entrada(numC(falta), 'text', true); campo(c2, 'Área efetivamente aplicada (ha)', haTodos, 'Vale para todos os produtos abaixo (pode mudar linha por linha). Menos que o restante = execução parcial; o resto fica para outra etapa.');
     // 3. baixa real de insumos
     const c3 = cartao(form, 'i-caixa', 'laranja', '3. Baixa real de insumos', 'A quantidade real pode ser diferente da recomendada: as duas ficam guardadas. O estoque cai agora.');
     const wrap = el('div'); wrap.style.overflowX = 'auto';
@@ -150,21 +158,21 @@
       const tr = el('tr'), td = (x) => { const c = el('td'); if (x instanceof Node) c.appendChild(x); else c.textContent = x; tr.appendChild(c); return c; };
       if (resta <= 1e-9) { td('—'); td(s.codigo); td(s.produto_nome); td(num(s.dose) + ' ' + s.unidade_dose); td(num(s.hectares)); td(num(s.quantidade) + ' ' + s.unidade_quantidade); td('já executada'); td(''); td(''); tb.appendChild(tr); return; }
       const ck = el('input'); ck.type = 'checkbox'; ck.checked = !focoSaida || focoSaida === s.id_saida; ck.setAttribute('aria-label', 'Baixar ' + s.codigo);
-      const ha = entrada(num(resta), 'text', true); ha.size = 6; ha.setAttribute('aria-label', 'Hectares ' + s.codigo);
+      const ha = entrada(numC(resta), 'text', true); ha.size = 6; ha.setAttribute('aria-label', 'Hectares ' + s.codigo);
       const prev = el('span'), real = entrada('', 'text', true); real.size = 8; real.setAttribute('aria-label', 'Quantidade real ' + s.codigo);
       const un = selUnidade(p), imp = el('span');
       const r = { s, p, ck, ha, real, un, prev, imp, mexeu: false, resta, feitos };
       const atualizar = () => {
         const h = Tela.lerNumero(ha.value), q = Number.isNaN(h) ? null : Math.round(s.quantidade * h / s.hectares * 1e6) / 1e6;
         prev.textContent = q === null ? '' : num(q) + ' ' + s.unidade_quantidade;
-        if (!r.mexeu) { real.value = q === null ? '' : num(q); un.value = p.unidade_base; }
+        if (!r.mexeu) { real.value = q === null ? '' : numC(q); un.value = p.unidade_base; }
         const sd = sal.get(p.id_produto); imp.textContent = sd === undefined ? '' : 'saldo ' + num(sd) + ' ' + p.unidade_base;
       };
       ha.oninput = atualizar; real.oninput = () => { r.mexeu = true; }; un.onchange = () => { r.mexeu = true; };
       td(ck); td(s.codigo + (feitos > 0 ? ' (' + num(feitos) + ' de ' + num(s.hectares) + ' ha feitos)' : '')); td(s.produto_nome); td(num(s.dose) + ' ' + s.unidade_dose); td(ha); td(prev); td(real); td(un); td(imp);
       tb.appendChild(tr); rows.push(r); atualizar();
     });
-    haTodos.oninput = () => { const h = Tela.lerNumero(haTodos.value); rows.forEach((r) => { if (!Number.isNaN(h)) { r.ha.value = num(Math.min(h, r.resta)); r.ha.oninput(); } }); };
+    haTodos.oninput = () => { const h = Tela.lerNumero(haTodos.value); rows.forEach((r) => { if (!Number.isNaN(h)) { r.ha.value = numC(Math.min(h, r.resta)); r.ha.oninput(); } }); };
     const neg = caixaNegativo(c3);
     const zona = el('div'), conf = el('button', 'Conferir e dar baixa'), canc = botao('Cancelar', 'sec'); conf.type = 'submit';
     form.appendChild(conf); form.appendChild(canc); form.appendChild(zona); alvo.appendChild(form);
@@ -203,7 +211,6 @@
   }
 
   // ======================= GALPAO (t05): estoque =======================
-  let filtroGalpao = 'todos';
   function carregarGalpao() { const a = $('telaGalpao'); if (a && raiz.appFazenda) return abrir(a, listaGalpao); }
   function listaGalpao() {
     const alvo = $('telaGalpao'); alvo.innerHTML = '';
@@ -221,20 +228,23 @@
     if (baixos.length) kb.style.borderColor = 'var(--alerta)';
     kpi('ÚLTIMA ENTRADA', entradas.length ? dataBr(entradas[0].data) : '-', entradas.length ? entradas[0].produto_nome + ' +' + num(entradas[0].quantidade) + ' ' + entradas[0].unidade_base + (entradas[0].documento ? ' · ' + entradas[0].documento : '') : 'nenhuma ainda');
     alvo.appendChild(k);
-    const fl = el('div', undefined, 'filtro'), sel = el('select');
-    [['todos', 'Todos os itens (' + T.produtos.length + ')'], ['minimo', 'Abaixo do mínimo (' + baixos.length + ')'], ['ok', 'Saldo suficiente'], ['negativo', 'Saldo negativo']].forEach(([v, t]) => sel.appendChild(new Option(t, v)));
-    sel.value = filtroGalpao; fl.appendChild(el('label', 'Mostrar')); fl.appendChild(sel); alvo.appendChild(fl);
     const lista = el('div'); alvo.appendChild(lista);
-    const desenhar = () => {
-      filtroGalpao = sel.value;
-      const itens = T.produtos.slice().sort((a, b) => ordNome(a.nome, b.nome)).map((p) => {
-        const s = sal.get(p.id_produto), baixo = regras.abaixoDoMinimo(s, p.estoque_minimo);
-        return { p, s, baixo, titulo: (baixo ? '⚠ ' : '') + p.nome + ' — ' + num(s) + ' ' + p.unidade_base,
-          detalhe: [baixo ? 'ABAIXO DO MÍNIMO' : null, s < -1e-9 ? 'SALDO NEGATIVO' : null, p.tipo, p.grupo || null, 'mínimo ' + (p.estoque_minimo ? num(p.estoque_minimo) + ' ' + p.unidade_base : 'não informado'), p.situacao === 'Ativo' ? null : 'Inativo'].filter(Boolean).join(' | ') };
-      }).filter((it) => filtroGalpao === 'todos' || (filtroGalpao === 'minimo' && it.baixo) || (filtroGalpao === 'negativo' && it.s < -1e-9) || (filtroGalpao === 'ok' && !it.baixo && it.s >= -1e-9));
-      Tela.lista({ alvo: lista, itens, rotuloBusca: 'Buscar produto, grupo...', vazio: filtroGalpao === 'todos' ? 'Nenhum produto cadastrado. Cadastre em Produtos.' : 'Nenhum produto neste filtro.', aoEscolher: (it) => extrato(it.p) });
-    };
-    sel.onchange = desenhar; desenhar();
+    const itens = T.produtos.slice().sort((a, b) => ordNome(a.nome, b.nome)).map((p) => {
+      const s = sal.get(p.id_produto), baixo = regras.abaixoDoMinimo(s, p.estoque_minimo);
+      return { p, s, baixo, negativo: s < -1e-9 };
+    });
+    const grupos = [...new Set(itens.reduce((t, it) => t.concat(String(it.p.grupo || '').split(';').map((x) => x.trim()).filter(Boolean)), []))].sort(ordNome);
+    const estoque = (it, v) => (v === 'minimo' ? it.baixo : v === 'negativo' ? it.negativo : v === 'zero' ? !(it.s > 1e-9) : it.s > 1e-9);
+    Tela.tabela({ alvo: lista, itens, rotuloBusca: 'Buscar produto, grupo...', vazio: 'Nenhum produto cadastrado. Cadastre em Produtos.', aoEscolher: (it) => extrato(it.p),
+      colunas: [{ chave: 'nome', rotulo: 'Produto', nome: true, valor: (it) => it.p.nome, texto: (it) => (it.baixo ? '⚠ ' : '') + it.p.nome }, { chave: 'tipo', rotulo: 'Tipo', valor: (it) => it.p.tipo },
+        { chave: 'grupo', rotulo: 'Grupo', valor: (it) => it.p.grupo }, { chave: 'saldo', rotulo: 'Saldo', tipo: 'num', valor: (it) => it.s, texto: (it) => num(it.s) },
+        { chave: 'unidade', rotulo: 'Unidade', valor: (it) => it.p.unidade_base }, { chave: 'minimo', rotulo: 'Mínimo', tipo: 'num', valor: (it) => (it.p.estoque_minimo ? it.p.estoque_minimo : null), texto: (it) => (it.p.estoque_minimo ? num(it.p.estoque_minimo) : '') },
+        { chave: 'alerta', rotulo: 'Alerta', valor: (it) => (it.baixo ? 'Abaixo do mínimo' : it.negativo ? 'Saldo negativo' : ''), texto: (it) => (it.baixo ? 'ABAIXO DO MÍNIMO' : it.negativo ? 'SALDO NEGATIVO' : '') },
+        { chave: 'situacao', rotulo: 'Situação', valor: (it) => it.p.situacao }],
+      filtros: [{ id: 'estoque', rotulo: 'Estoque', opcoes: [{ valor: 'minimo', rotulo: 'Abaixo do mínimo (' + baixos.length + ')' }, { valor: 'zero', rotulo: 'Sem saldo' }, { valor: 'com', rotulo: 'Com saldo' }, { valor: 'negativo', rotulo: 'Saldo negativo' }], teste: estoque },
+        { id: 'grupo', rotulo: 'Grupo', opcoes: grupos.map((g) => ({ valor: g, rotulo: g })), teste: (it, v) => String(it.p.grupo || '').split(';').map((x) => x.trim()).indexOf(v) >= 0 },
+        { id: 'tipo', rotulo: 'Tipo', opcoes: [...new Set(itens.map((it) => it.p.tipo).filter(Boolean))].sort(ordNome).map((t) => ({ valor: t, rotulo: t })), teste: (it, v) => it.p.tipo === v },
+        { id: 'situacao', rotulo: 'Situação', opcoes: [{ valor: 'Ativo', rotulo: 'Ativo' }, { valor: 'Inativo', rotulo: 'Inativo' }], teste: (it, v) => it.p.situacao === v }] });
   }
 
   // ======================= EXTRATO / KARDEX (t06, L3b): so leitura =======================
@@ -265,18 +275,17 @@
     kpi(periodoKardex.ate ? 'SALDO EM ' + dataBr(periodoKardex.ate) : 'SALDO ATUAL', num(x.saldoFinal) + u, 'mínimo ' + (p.estoque_minimo ? num(p.estoque_minimo) + u : 'não informado'));
     alvo.appendChild(k);
     alvo.appendChild(el('p', 'Saldo = saldo inicial + movimentos confirmados (nunca digitado). Mais antigo primeiro.', 'sub'));
-    const wrap = el('div'); wrap.style.overflowX = 'auto';
-    const tb = el('table'), th = el('tr');
-    ['Data', 'Tipo', 'Origem', 'Entrada', 'Saída', 'Saldo após', 'Responsável', 'Motivo / obs.'].forEach((t) => th.appendChild(el('th', t)));
-    tb.appendChild(th);
-    x.linhas.forEach((l) => {
-      const tr = el('tr');
-      [dataBr(l.data), l.tipo, l.origem, l.entrada === null ? '' : '+' + num(l.entrada), l.saida === null ? '' : '-' + num(l.saida), num(l.saldo) + u, l.responsavel, l.motivo].forEach((t) => tr.appendChild(el('td', t)));
-      if (l.saldo < -1e-9) tr.style.color = 'var(--alerta)';
-      tb.appendChild(tr);
-    });
-    wrap.appendChild(tb); alvo.appendChild(wrap);
-    if (!x.linhas.length) alvo.appendChild(el('p', 'Nenhum movimento neste período.', 'sub'));
+    const klista = el('div'); alvo.appendChild(klista);
+    const kitens = x.linhas.map((l, i) => Object.assign({ ordem: i }, l));
+    const unicos = (f) => [...new Set(kitens.map(f).filter((v) => v))].sort(ordNome).map((v) => ({ valor: v, rotulo: String(v) }));
+    Tela.tabela({ alvo: klista, itens: kitens, rotuloBusca: 'Buscar movimento por data, tipo, origem, motivo...', vazio: 'Nenhum movimento neste período.', aoEscolher: () => {}, ordemInicial: { chave: 'ordem', dir: 1 },
+      colunas: [{ chave: 'ordem', rotulo: 'Data', tipo: 'num', valor: (l) => l.ordem, texto: (l) => dataBr(l.data) }, { chave: 'tipo', rotulo: 'Tipo', valor: (l) => l.tipo }, { chave: 'origem', rotulo: 'Origem', valor: (l) => l.origem },
+        { chave: 'entrada', rotulo: 'Entrada', tipo: 'num', valor: (l) => l.entrada, texto: (l) => (l.entrada === null ? '' : '+' + num(l.entrada)) },
+        { chave: 'saida', rotulo: 'Saída', tipo: 'num', valor: (l) => l.saida, texto: (l) => (l.saida === null ? '' : '-' + num(l.saida)) },
+        { chave: 'saldo', rotulo: 'Saldo após', tipo: 'num', valor: (l) => l.saldo, texto: (l) => num(l.saldo) + u }, { chave: 'responsavel', rotulo: 'Responsável', valor: (l) => l.responsavel }, { chave: 'motivo', rotulo: 'Motivo / obs.', valor: (l) => l.motivo }],
+      filtros: [{ id: 'tipo', rotulo: 'Tipo', opcoes: unicos((l) => l.tipo), teste: (l, v) => l.tipo === v },
+        { id: 'sentido', rotulo: 'Sentido', opcoes: [{ valor: 'entrada', rotulo: 'Só entradas' }, { valor: 'saida', rotulo: 'Só saídas' }], teste: (l, v) => (v === 'entrada' ? l.entrada !== null : l.saida !== null) },
+        { id: 'origem', rotulo: 'Origem', opcoes: unicos((l) => l.origem), teste: (l, v) => l.origem === v }] });
     const ent = botao('+ Lançar entrada deste produto'); ent.onclick = () => formLancamento({ tipo: 'Entrada', id_produto: p.id_produto });
     const aj = botao('Ajuste / inventário', 'sec'); aj.onclick = () => formLancamento({ tipo: 'Ajuste positivo', id_produto: p.id_produto });
     const est = botao('Estornar um movimento...', 'sec'); est.onclick = () => movimentosParaEstorno(p);
@@ -294,9 +303,15 @@
     const estornados = new Set(T.mov_estoque.filter((m) => m.id_movimentacao_revertida).map((m) => m.id_movimentacao_revertida));
     alvo.appendChild(el('h3', 'Movimentos (' + movs.length + ')'));
     const lista = el('div'); alvo.appendChild(lista);
-    const itens = movs.map((m) => ({ m, titulo: dataBr(m.data) + ' · ' + regras.rotuloTipoMov(m.tipo) + ' ' + (m.quantidade_assinada > 0 ? '+' : '') + num(m.quantidade_assinada) + ' ' + m.unidade_base,
-      detalhe: [m.documento, m.responsavel, m.observacoes, m.situacao === 'Confirmada' ? null : m.situacao, m.autoriza_negativo === 'Sim' ? 'estoque negativo autorizado: ' + m.motivo_autorizacao : null, estornados.has(m.id_movimentacao) ? 'ESTORNADO' : null].filter(Boolean).join(' | ') }));
-    Tela.lista({ alvo: lista, itens, rotuloBusca: 'Buscar movimento por data, tipo, documento...', vazio: 'Nenhum movimento ainda: o saldo é o saldo inicial.', aoEscolher: (it) => formEstorno(p, it.m) });
+    const itens = movs.map((m) => ({ m, estornado: estornados.has(m.id_movimentacao) }));
+    Tela.tabela({ alvo: lista, itens, rotuloBusca: 'Buscar movimento por data, tipo, documento...', vazio: 'Nenhum movimento ainda: o saldo é o saldo inicial.', aoEscolher: (it) => formEstorno(p, it.m), ordemInicial: { chave: 'ordem', dir: 1 },
+      colunas: [{ chave: 'ordem', rotulo: 'Data', tipo: 'num', nome: true, valor: (it) => movs.indexOf(it.m), texto: (it) => dataBr(it.m.data) }, { chave: 'tipo', rotulo: 'Tipo', valor: (it) => regras.rotuloTipoMov(it.m.tipo) },
+        { chave: 'qtd', rotulo: 'Quantidade', tipo: 'num', valor: (it) => it.m.quantidade_assinada, texto: (it) => (it.m.quantidade_assinada > 0 ? '+' : '') + num(it.m.quantidade_assinada) + ' ' + it.m.unidade_base },
+        { chave: 'documento', rotulo: 'Documento', valor: (it) => it.m.documento }, { chave: 'responsavel', rotulo: 'Responsável', valor: (it) => it.m.responsavel },
+        { chave: 'obs', rotulo: 'Observações', valor: (it) => [it.m.observacoes, it.m.autoriza_negativo === 'Sim' ? 'estoque negativo autorizado: ' + it.m.motivo_autorizacao : null].filter(Boolean).join(' | ') },
+        { chave: 'situacao', rotulo: 'Situação', valor: (it) => (it.estornado ? 'ESTORNADO' : it.m.situacao) }],
+      filtros: [{ id: 'situacao', rotulo: 'Situação', opcoes: [{ valor: 'estornado', rotulo: 'Estornados' }, { valor: 'valido', rotulo: 'Não estornados' }], teste: (it, v) => it.estornado === (v === 'estornado') },
+        { id: 'tipo', rotulo: 'Tipo', opcoes: [...new Set(itens.map((it) => regras.rotuloTipoMov(it.m.tipo)))].sort(ordNome).map((t) => ({ valor: t, rotulo: t })), teste: (it, v) => regras.rotuloTipoMov(it.m.tipo) === v }] });
   }
 
   // Estorno com motivo (movimento inverso; o original fica)

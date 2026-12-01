@@ -2,7 +2,7 @@
 // 1) login Google  2) ler/gravar arquivo numa pasta do Google Drive
 // 3) banco SQLite local no aparelho, com envio e recebimento via Drive.
 (function () {
-  const VERSAO_APP = '0.0.23'; // mudar junto com index.html, config.js e sw.js
+  const VERSAO_APP = '0.0.24'; // mudar junto com index.html, config.js e sw.js
   const cfg = window.APP_CONFIG;
   const $ = (id) => document.getElementById(id);
 

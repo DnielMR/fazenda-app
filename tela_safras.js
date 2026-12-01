@@ -12,7 +12,8 @@
   }
   const $ = (id) => document.getElementById(id);
   const el = (tag, txt, cls) => Tela.el(tag, txt, cls);
-  const num = (n) => (n === null || n === undefined ? '' : String(n).replace('.', ','));
+  const num = (n) => Formato.num(n); // so para mostrar (milhar com ponto, D-081)
+  const numC = (n) => Formato.campo(n); // para preencher campo de digitar (sem milhar)
   const ordNome = (a, b) => String(a).localeCompare(String(b), 'pt-BR', { numeric: true });
   let regras = null;
   const D = { areas: [], safras: [], partes: [], produtos: [], sementes: [], medidas: [], cultivares: [] };
@@ -39,9 +40,17 @@
     const area = (id) => D.areas.find((a) => a.id_area === id) || { nome: '?', hectares: 0 };
     const itens = D.safras.slice().sort((a, b) => (a.situacao === b.situacao ? 0 : a.situacao === 'Aberta' ? -1 : 1) || ordNome(area(a.id_area).nome, area(b.id_area).nome) || ordNome(b.safra, a.safra)).map((s) => {
       const n = D.partes.filter((p) => p.id_safra === s.id_safra).length;
-      return { safra: s, titulo: area(s.id_area).nome + ' - safra ' + s.safra, detalhe: s.situacao + ' | ' + s.cultivar + ' | ' + n + (n === 1 ? ' parte' : ' partes') + ' | ' + num(area(s.id_area).hectares) + ' ha' };
+      return { safra: s, talhao: area(s.id_area).nome, partes: n, hectares: area(s.id_area).hectares };
     });
-    Tela.lista({ alvo: lista, itens, rotuloBusca: 'Buscar safra por área, ano, cultivar...', vazio: 'Nenhuma safra ainda. Toque em "+ Abrir safra".', aoEscolher: async (it) => { if (it.safra.situacao !== 'Aberta') return detalheSafra(it.safra); try { await atualizarCatalogos(); } catch (e) { /* segue */ } formularioSafra(it.safra); } });
+    const unicos = (f) => [...new Set(itens.map(f))].sort(ordNome).map((v) => ({ valor: v, rotulo: String(v) }));
+    Tela.tabela({ alvo: lista, itens, rotuloBusca: 'Buscar safra por talhão, ano, cultivar...', vazio: 'Nenhuma safra ainda. Toque em "+ Abrir safra".',
+      aoEscolher: async (it) => { if (it.safra.situacao !== 'Aberta') return detalheSafra(it.safra); try { await atualizarCatalogos(); } catch (e) { /* segue */ } formularioSafra(it.safra); },
+      colunas: [{ chave: 'talhao', rotulo: 'Talhão', nome: true, valor: (it) => it.talhao }, { chave: 'safra', rotulo: 'Safra', valor: (it) => it.safra.safra },
+        { chave: 'cultura', rotulo: 'Cultura / cultivar', valor: (it) => it.safra.cultivar }, { chave: 'partes', rotulo: 'Partes', tipo: 'num', valor: (it) => it.partes },
+        { chave: 'hectares', rotulo: 'Hectares', tipo: 'num', valor: (it) => it.hectares, texto: (it) => num(it.hectares) + ' ha' }, { chave: 'situacao', rotulo: 'Situação', valor: (it) => it.safra.situacao }],
+      filtros: [{ id: 'situacao', rotulo: 'Situação', opcoes: unicos((it) => it.safra.situacao), teste: (it, v) => it.safra.situacao === v },
+        { id: 'safra', rotulo: 'Safra', opcoes: unicos((it) => it.safra.safra), teste: (it, v) => String(it.safra.safra) === v },
+        { id: 'talhao', rotulo: 'Talhão', opcoes: unicos((it) => it.talhao), teste: (it, v) => it.talhao === v }] });
   }
 
   function detalheSafra(s) {
@@ -149,7 +158,7 @@
       l.calc = el('small', ''); box.appendChild(l.calc);
       l.dose = c('Dose por ha (opcional)', el('input')); l.dose.inputMode = 'decimal';
       l.un = c('Unidade da dose', el('select')); l.un.appendChild(new Option('(nenhuma)', '')); dosesHa.forEach((m) => l.un.appendChild(new Option(m.sigla + ' - ' + m.nome, m.sigla)));
-      if (p) { l.cultivar.value = p.cultivar || ''; l.sem.value = p.id_produto || ''; l.ha.value = p.hectares !== null && p.hectares !== undefined ? num(p.hectares) : ''; l.dose.value = p.dose ? num(p.dose) : ''; l.un.value = p.unidade_dose || ''; }
+      if (p) { l.cultivar.value = p.cultivar || ''; l.sem.value = p.id_produto || ''; l.ha.value = p.hectares !== null && p.hectares !== undefined ? numC(p.hectares) : ''; l.dose.value = p.dose ? numC(p.dose) : ''; l.un.value = p.unidade_dose || ''; }
       l.tira.onclick = () => { linhas.splice(linhas.indexOf(l), 1); box.remove(); renumerar(); recalcular(); };
       box.addEventListener('input', recalcular); box.addEventListener('change', recalcular);
       linhas.push(l); caixa.appendChild(box); renumerar(); recalcular();

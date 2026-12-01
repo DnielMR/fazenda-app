@@ -11,7 +11,7 @@
     return r.linhas.map((l) => Object.fromEntries(r.colunas.map((c, i) => [c, l[i]])));
   }
   const chave = (t) => Tela.semAcento(t).replace(/\s+/g, ''); // mesma comparação de regras.js (chaveNome)
-  const ha = (n) => String(n).replace('.', ',') + ' ha';
+  const ha = (n) => Formato.ha(n); // so para mostrar (milhar com ponto, D-081)
   const $ = (id) => document.getElementById(id);
 
   let areas = [], abertas = {}; // abertas: id_area -> [safras Abertas]
@@ -106,7 +106,7 @@
   // Medida já usada: sigla, tipo, grandeza, fator e "por" ficam travados na tela (e o comando também recusa); a tela oferece
   // "Inativar esta e criar outra", que grava a nova e inativa a velha num comando só (cadastrar_medida com substitui).
   let regras = null, medidas = [], usosPorId = {};
-  const num = (n) => (n === null || n === undefined ? '' : String(n).replace('.', ','));
+  const num = (n) => Formato.num(n);
   const REF = { Massa: 'kg', Volume: 'L', Sementes: 'sementes', Unidade: 'un' };
   const textoFator = (m) => (m.tipo === 'Dose'
     ? num(m.fator) + ' ' + (REF[m.grandeza] || '') + ' por ' + num(m.quantidade_por) + ' ' + m.por
@@ -133,9 +133,16 @@
     const lista = Tela.el('div');
     alvo.appendChild(nova); alvo.appendChild(lista);
     const itens = medidas.slice().sort((a, b) => (a.situacao === b.situacao ? 0 : a.situacao === 'Ativa' ? -1 : 1) || (a.tipo === b.tipo ? 0 : a.tipo === 'Quantidade' ? -1 : 1) || String(a.sigla).localeCompare(String(b.sigla), 'pt-BR', { numeric: true }))
-      .map((m) => ({ medida: m, titulo: m.sigla + ' - ' + m.nome,
-        detalhe: m.tipo + ' | ' + m.grandeza + ' | ' + textoFator(m) + ' | ' + m.situacao + ((usosPorId[m.id_medida] || []).length ? ' | já usada' : '') + (m.apelidos ? ' | apelidos: ' + m.apelidos : '') }));
-    Tela.lista({ alvo: lista, itens, rotuloBusca: 'Buscar medida por sigla, nome, apelido...', vazio: 'Nenhuma medida cadastrada ainda. Toque em "+ Nova medida".', aoEscolher: (it) => formularioMedida(it.medida) });
+      .map((m) => ({ medida: m, usada: (usosPorId[m.id_medida] || []).length > 0 }));
+    Tela.tabela({ alvo: lista, itens, rotuloBusca: 'Buscar medida por sigla, nome, apelido...', vazio: 'Nenhuma medida cadastrada ainda. Toque em "+ Nova medida".', aoEscolher: (it) => formularioMedida(it.medida),
+      colunas: [{ chave: 'sigla', rotulo: 'Sigla', nome: true, valor: (it) => it.medida.sigla }, { chave: 'nome', rotulo: 'Nome', valor: (it) => it.medida.nome },
+        { chave: 'tipo', rotulo: 'Tipo', valor: (it) => it.medida.tipo }, { chave: 'grandeza', rotulo: 'Grandeza', valor: (it) => it.medida.grandeza },
+        { chave: 'fator', rotulo: 'Fator', valor: (it) => it.medida.fator, texto: (it) => textoFator(it.medida) },
+        { chave: 'situacao', rotulo: 'Situação', valor: (it) => it.medida.situacao + (it.usada ? ' · já usada' : '') }, { chave: 'apelidos', rotulo: 'Apelidos', valor: (it) => it.medida.apelidos }],
+      filtros: [{ id: 'situacao', rotulo: 'Situação', opcoes: [{ valor: 'Ativa', rotulo: 'Ativa' }, { valor: 'Inativa', rotulo: 'Inativa' }], teste: (it, v) => it.medida.situacao === v },
+        { id: 'tipo', rotulo: 'Tipo', opcoes: [{ valor: 'Quantidade', rotulo: 'Quantidade' }, { valor: 'Dose', rotulo: 'Dose' }], teste: (it, v) => it.medida.tipo === v },
+        { id: 'grandeza', rotulo: 'Grandeza', opcoes: [...new Set(itens.map((it) => it.medida.grandeza))].sort().map((g) => ({ valor: g, rotulo: String(g) })), teste: (it, v) => it.medida.grandeza === v },
+        { id: 'uso', rotulo: 'Uso', opcoes: [{ valor: 'usada', rotulo: 'Já usada' }, { valor: 'livre', rotulo: 'Ainda não usada' }], teste: (it, v) => it.usada === (v === 'usada') }] });
   }
 
   const opcoes = (l) => l.map((x) => ({ valor: x, rotulo: x }));
@@ -254,6 +261,7 @@
     const itens = produtos.slice().sort((a, b) => (a.situacao === b.situacao ? 0 : a.situacao === 'Ativo' ? -1 : 1) || String(a.nome).localeCompare(String(b.nome), 'pt-BR', { numeric: true }));
     const gruposDe = (p) => listaPV(p.grupo);
     const abaixo = (p) => p.estoque_minimo !== null && p.estoque_minimo !== undefined && Number(p.saldo_atual) < Number(p.estoque_minimo);
+    const testeEstoque = (p, v) => (v === 'abaixo' ? abaixo(p) : v === 'zero' ? !(Number(p.saldo_atual) > 0) : Number(p.saldo_atual) > 0);
     const nomesGrupo = [...new Set(itens.reduce((t, p) => t.concat(gruposDe(p)), []))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
     Tela.tabela({ alvo: lista, itens, rotuloBusca: 'Buscar produto por nome, grupo, princípio...', vazio: 'Nenhum produto cadastrado ainda. Toque em "+ Novo produto".', aoEscolher: (p) => formularioProduto(p),
       colunas: [{ chave: 'nome', rotulo: 'Produto', nome: true, valor: (p) => p.nome }, { chave: 'grupo', rotulo: 'Grupo', valor: (p) => p.grupo },
@@ -263,7 +271,7 @@
         { chave: 'situacao', rotulo: 'Situação', valor: (p) => p.situacao }],
       filtros: [{ id: 'grupo', rotulo: 'Grupo', opcoes: nomesGrupo.map((g) => ({ valor: g, rotulo: g })), teste: (p, v) => gruposDe(p).some((g) => g === v) },
         { id: 'situacao', rotulo: 'Situação', opcoes: [{ valor: 'Ativo', rotulo: 'Ativo' }, { valor: 'Inativo', rotulo: 'Inativo' }], teste: (p, v) => p.situacao === v },
-        { id: 'minimo', rotulo: 'Estoque', opcoes: [{ valor: 'abaixo', rotulo: 'Abaixo do mínimo' }], teste: (p) => abaixo(p) }] });
+        { id: 'minimo', rotulo: 'Estoque', opcoes: [{ valor: 'abaixo', rotulo: 'Abaixo do mínimo' }, { valor: 'zero', rotulo: 'Sem saldo' }, { valor: 'com', rotulo: 'Com saldo' }], teste: testeEstoque }] });
   }
   let lerVinc = () => [];
   const nomesVinc = (idp, def, cat) => lerVinc(def.rel, { id_produto: idp }).map((l) => (cat.find((c) => c[def.id] === l[def.id]) || {}).nome).filter(Boolean)

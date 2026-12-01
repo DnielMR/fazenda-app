@@ -12,7 +12,7 @@
   }
   const chave = (t) => Tela.semAcento(t).replace(/\s+/g, '');
   const $ = (id) => document.getElementById(id);
-  const num = (n) => (n === null || n === undefined ? '' : String(n).replace('.', ','));
+  const num = (n) => Formato.num(n); // so para mostrar (milhar com ponto, D-081)
   const vz = (x) => (x === null || x === undefined || x === '' ? null : x);
   const ordNome = (a, b) => String(a).localeCompare(String(b), 'pt-BR', { numeric: true });
   let regras = null;
@@ -62,10 +62,17 @@
     const sPor = new Map(D.sementes.map((s) => [s.id_produto, s]));
     const itens = D.produtos.filter((p) => p.tipo === 'Semente').sort((a, b) => (a.situacao === b.situacao ? 0 : a.situacao === 'Ativo' ? -1 : 1) || ordNome(a.nome, b.nome)).map((p) => {
       const s = sPor.get(p.id_produto);
-      return { p, s, titulo: p.nome, detalhe: [s ? s.cultivar + (s.codigo ? ' ' + s.codigo : '') : 'sem cadastro de semente', s && s.lote ? 'lote ' + s.lote : null,
-        s ? (s.situacao_tratamento === 'Aceito' ? 'tratamento aceito: ' + s.origem_tratamento : 'tratamento em RASCUNHO (ainda não entra em safra)') : null, 'saldo ' + num(p.saldo_atual) + ' ' + p.unidade_base, p.situacao].filter(Boolean).join(' | ') };
+      return { p, s, cultivar: s ? s.cultivar + (s.codigo ? ' ' + s.codigo : '') : 'sem cadastro de semente', lote: s && s.lote ? s.lote : null,
+        tratamento: s ? (s.situacao_tratamento === 'Aceito' ? 'Aceito: ' + s.origem_tratamento : 'RASCUNHO (ainda não entra em safra)') : null };
     });
-    Tela.lista({ alvo: lista, itens, rotuloBusca: 'Buscar semente por nome, cultivar, código, lote...', vazio: 'Nenhuma semente cadastrada ainda. Toque em "+ Nova semente".', aoEscolher: (it) => (it.s ? formularioSemente(it.p, it.s) : Tela.mensagem(lista, 'erro', ['"' + it.p.nome + '" é do tipo Semente mas não tem o cadastro de semente (cultivar, lote...). Corrija pela importação.'])) });
+    Tela.tabela({ alvo: lista, itens, rotuloBusca: 'Buscar semente por nome, cultivar, código, lote...', vazio: 'Nenhuma semente cadastrada ainda. Toque em "+ Nova semente".',
+      aoEscolher: (it) => (it.s ? formularioSemente(it.p, it.s) : Tela.mensagem(lista, 'erro', ['"' + it.p.nome + '" é do tipo Semente mas não tem o cadastro de semente (cultivar, lote...). Corrija pela importação.'])),
+      colunas: [{ chave: 'nome', rotulo: 'Semente', nome: true, valor: (it) => it.p.nome }, { chave: 'cultivar', rotulo: 'Cultivar / código', valor: (it) => it.cultivar }, { chave: 'lote', rotulo: 'Lote', valor: (it) => it.lote },
+        { chave: 'tratamento', rotulo: 'Tratamento', valor: (it) => it.tratamento }, { chave: 'saldo', rotulo: 'Saldo', tipo: 'num', valor: (it) => it.p.saldo_atual, texto: (it) => num(it.p.saldo_atual) + ' ' + it.p.unidade_base },
+        { chave: 'situacao', rotulo: 'Situação', valor: (it) => it.p.situacao }],
+      filtros: [{ id: 'situacao', rotulo: 'Situação', opcoes: [{ valor: 'Ativo', rotulo: 'Ativo' }, { valor: 'Inativo', rotulo: 'Inativo' }], teste: (it, v) => it.p.situacao === v },
+        { id: 'tratamento', rotulo: 'Tratamento', opcoes: [{ valor: 'aceito', rotulo: 'Aceito' }, { valor: 'rascunho', rotulo: 'Em rascunho' }], teste: (it, v) => !!it.s && (it.s.situacao_tratamento === 'Aceito') === (v === 'aceito') },
+        { id: 'cultivar', rotulo: 'Cultivar', opcoes: [...new Set(itens.filter((it) => it.s).map((it) => it.s.cultivar))].sort(ordNome).map((c) => ({ valor: c, rotulo: c })), teste: (it, v) => !!it.s && it.s.cultivar === v }] });
   }
 
   function formularioSemente(p, s) {
@@ -237,9 +244,14 @@
     const ordem = (a, b) => (a.situacao === b.situacao ? 0 : a.situacao === 'Ativa' ? -1 : 1);
     const itens = D.cultivares.slice().sort((a, b) => ordem(a, b) || ordNome(a.cultivar, b.cultivar)).map((c) => {
       const cods = D.codigos.filter((x) => x.id_cultivar === c.id_cultivar).map((x) => x.codigo).sort(ordNome);
-      return { cultivar: c, titulo: 'Cultivar ' + c.cultivar, detalhe: c.situacao + (cods.length ? ' | códigos: ' + cods.join(', ') : ' | sem códigos') };
-    }).concat(D.codigos.slice().sort((a, b) => ordem(a, b) || ordNome(nomeCult(a.id_cultivar) + a.codigo, nomeCult(b.id_cultivar) + b.codigo)).map((k) => ({ codigo: k, titulo: 'Código ' + k.codigo, detalhe: 'da cultivar ' + nomeCult(k.id_cultivar) + ' | ' + k.situacao + (k.observacoes ? ' | ' + k.observacoes : '') })));
-    Tela.lista({ alvo: lista, itens, rotuloBusca: 'Buscar cultivar ou código...', vazio: 'Nada cadastrado ainda. Toque em "+ Nova cultivar". (A cultivar também nasce sozinha ao cadastrar uma semente.)', aoEscolher: (it) => (it.cultivar ? formularioCultivar(it.cultivar) : formularioCodigo(it.codigo)) });
+      return { cultivar: c, tipo: 'Cultivar', nome: c.cultivar, da: null, situacao: c.situacao, info: cods.length ? 'códigos: ' + cods.join(', ') : 'sem códigos' };
+    }).concat(D.codigos.slice().sort((a, b) => ordem(a, b) || ordNome(nomeCult(a.id_cultivar) + a.codigo, nomeCult(b.id_cultivar) + b.codigo)).map((k) => ({ codigo: k, tipo: 'Código', nome: k.codigo, da: nomeCult(k.id_cultivar), situacao: k.situacao, info: k.observacoes || null })));
+    Tela.tabela({ alvo: lista, itens, rotuloBusca: 'Buscar cultivar ou código...', vazio: 'Nada cadastrado ainda. Toque em "+ Nova cultivar". (A cultivar também nasce sozinha ao cadastrar uma semente.)',
+      aoEscolher: (it) => (it.cultivar ? formularioCultivar(it.cultivar) : formularioCodigo(it.codigo)),
+      colunas: [{ chave: 'nome', rotulo: 'Nome', nome: true, valor: (it) => it.nome }, { chave: 'tipo', rotulo: 'Tipo', valor: (it) => it.tipo }, { chave: 'da', rotulo: 'Da cultivar', valor: (it) => it.da },
+        { chave: 'situacao', rotulo: 'Situação', valor: (it) => it.situacao }, { chave: 'info', rotulo: 'Códigos / observações', valor: (it) => it.info }],
+      filtros: [{ id: 'tipo', rotulo: 'Tipo', opcoes: [{ valor: 'Cultivar', rotulo: 'Cultivar' }, { valor: 'Código', rotulo: 'Código' }], teste: (it, v) => it.tipo === v },
+        { id: 'situacao', rotulo: 'Situação', opcoes: [{ valor: 'Ativa', rotulo: 'Ativa' }, { valor: 'Inativa', rotulo: 'Inativa' }], teste: (it, v) => it.situacao === v }] });
   }
   const SIT = [{ valor: 'Ativa', rotulo: 'Ativa' }, { valor: 'Inativa', rotulo: 'Inativa (não entra em semente nova; nada é apagado)' }];
   function formularioCultivar(c) {

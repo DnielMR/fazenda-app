@@ -7,7 +7,7 @@
   const Tela = raiz.Tela;
   const $ = (id) => document.getElementById(id);
   const el = (tag, txt, cls) => Tela.el(tag, txt, cls);
-  const num = (n) => (n === null || n === undefined || n === '' ? '' : String(Math.round(Number(n) * 1e6) / 1e6).replace('.', ','));
+  const num = (n) => Formato.num(n); // milhar com ponto (D-081)
   const dataBr = (t) => { const m = String(t || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[3] + '/' + m[2] + '/' + m[1] : ''; };
   const ordNome = (a, b) => String(a).localeCompare(String(b), 'pt-BR', { numeric: true });
   const TABELAS = ['execucao_itens', 'aplicacoes', 'aplicacao_areas', 'mov_estoque', 'areas'];

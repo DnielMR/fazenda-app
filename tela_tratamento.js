@@ -34,10 +34,14 @@
     if (!tratadas().length) Tela.mensagem(alvo, 'info', ['Nenhuma semente tratada on farm cadastrada.', 'Cadastre em Cadastros > Sementes: escolha a semente base e aceite o tratamento "On farm" com a receita.']);
     alvo.appendChild(el('h3', 'Tratamentos registrados'));
     const zona = el('div'); alvo.appendChild(zona);
-    const itens = T.tratamentos.slice().sort((a, b) => String(b.data + b.criado_em).localeCompare(String(a.data + a.criado_em))).map((t) => ({ t,
-      titulo: dataBr(t.data) + ' · ' + nomeProd(t.id_semente_tratada) + ' +' + num(t.quantidade) + ' ' + t.unidade + (t.situacao === 'Estornado' ? ' (ESTORNADO)' : ''),
-      detalhe: 'de ' + nomeProd(t.id_semente_base) + ' | responsável ' + t.responsavel + (t.motivo_estorno ? ' | estorno: ' + t.motivo_estorno : '') }));
-    Tela.lista({ alvo: zona, itens, rotuloBusca: 'Buscar tratamento por data, semente...', vazio: 'Nenhum tratamento registrado ainda.', aoEscolher: (it) => detalhe(it.t) });
+    const itens = T.tratamentos.slice().sort((a, b) => String(b.data + b.criado_em).localeCompare(String(a.data + a.criado_em))).map((t, i) => ({ t, ordem: i, tratada: nomeProd(t.id_semente_tratada), base: nomeProd(t.id_semente_base) }));
+    Tela.tabela({ alvo: zona, itens, rotuloBusca: 'Buscar tratamento por data, semente...', vazio: 'Nenhum tratamento registrado ainda.', aoEscolher: (it) => detalhe(it.t), ordemInicial: { chave: 'ordem', dir: 1 },
+      colunas: [{ chave: 'ordem', rotulo: 'Data', tipo: 'num', nome: true, valor: (it) => it.ordem, texto: (it) => dataBr(it.t.data) }, { chave: 'tratada', rotulo: 'Semente tratada', valor: (it) => it.tratada },
+        { chave: 'base', rotulo: 'Semente base', valor: (it) => it.base }, { chave: 'qtd', rotulo: 'Quantidade', tipo: 'num', valor: (it) => it.t.quantidade, texto: (it) => num(it.t.quantidade) + ' ' + it.t.unidade },
+        { chave: 'responsavel', rotulo: 'Responsável', valor: (it) => it.t.responsavel }, { chave: 'situacao', rotulo: 'Situação', valor: (it) => (it.t.situacao === 'Estornado' ? 'ESTORNADO' : it.t.situacao) },
+        { chave: 'estorno', rotulo: 'Motivo do estorno', valor: (it) => it.t.motivo_estorno }],
+      filtros: [{ id: 'situacao', rotulo: 'Situação', opcoes: [{ valor: 'Estornado', rotulo: 'Estornado' }, { valor: 'normal', rotulo: 'Não estornado' }], teste: (it, v) => (it.t.situacao === 'Estornado') === (v === 'Estornado') },
+        { id: 'semente', rotulo: 'Semente tratada', opcoes: [...new Set(itens.map((it) => it.tratada))].sort((a, b) => String(a).localeCompare(String(b), 'pt-BR')).map((n) => ({ valor: n, rotulo: n })), teste: (it, v) => it.tratada === v }] });
   }
 
   function formTratar() {

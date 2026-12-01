@@ -9,7 +9,8 @@
   const chamar = (acao, dados) => raiz.appFazenda.chamar(acao, dados);
   const $ = (id) => document.getElementById(id);
   const el = (tag, txt, cls) => Tela.el(tag, txt, cls);
-  const num = (n) => (n === null || n === undefined ? '' : String(Math.round(Number(n) * 1e6) / 1e6).replace('.', ','));
+  const num = (n) => Formato.num(n); // so para mostrar (milhar com ponto, D-081)
+  const numC = (n) => Formato.campo(n); // para preencher campo de digitar (sem milhar)
   const dataBr = (t) => { const m = String(t || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[3] + '/' + m[2] + '/' + m[1] : ''; };
   const hoje = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
   const agoraLocal = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 19); };
@@ -62,15 +63,22 @@
     const nova = el('button', '+ Emitir ficha'); nova.type = 'button'; nova.onclick = () => formularioEmitir();
     const lista = el('div');
     alvo.appendChild(nova); alvo.appendChild(lista);
-    const areasDa = {};
-    T.aplicacao_areas.forEach((a) => { (areasDa[a.id_aplicacao] = areasDa[a.id_aplicacao] || []).push(a.area_nome + (a.parte ? ' (' + a.parte + ')' : '')); });
+    const areasDa = {}, haDa = {};
+    T.aplicacao_areas.forEach((a) => { (areasDa[a.id_aplicacao] = areasDa[a.id_aplicacao] || []).push(a.area_nome + (a.parte ? ' (' + a.parte + ')' : '')); haDa[a.id_aplicacao] = (haDa[a.id_aplicacao] || 0) + (Number(a.hectares) || 0); });
     const itens = T.aplicacoes.slice().sort((a, b) => b.numero - a.numero).map((f) => {
       const ars = (areasDa[f.id_aplicacao] || []).join(', ') || 'sem área';
       const prods = T.aplicacao_itens.filter((i) => i.id_aplicacao === f.id_aplicacao).map((i) => i.produto_nome).join(', ');
-      return { ficha: f, titulo: 'Ficha ' + Tela.numeroFicha(f.numero) + ' - ' + ars,
-        detalhe: f.situacao + ' | safra ' + f.safra + ' | emitida ' + dataBr(f.data_emissao) + (f.data_prevista ? ' | prevista ' + dataBr(f.data_prevista) : '') + (prods ? ' | ' + prods : '') };
+      return { ficha: f, talhao: ars, produtos: prods, hectares: haDa[f.id_aplicacao] === undefined ? null : Math.round(haDa[f.id_aplicacao] * 1e4) / 1e4 };
     });
-    Tela.lista({ alvo: lista, itens, rotuloBusca: 'Buscar ficha por número, área, safra, produto, situação...', vazio: 'Nenhuma ficha ainda. Toque em "+ Emitir ficha".', aoEscolher: (it) => detalhe(it.ficha) });
+    const unicos = (f) => [...new Set(itens.map(f))].sort(ordNome).map((v) => ({ valor: v, rotulo: String(v) }));
+    Tela.tabela({ alvo: lista, itens, rotuloBusca: 'Buscar ficha por número, área, safra, produto, situação...', vazio: 'Nenhuma ficha ainda. Toque em "+ Emitir ficha".', aoEscolher: (it) => detalhe(it.ficha), ordemInicial: { chave: 'numero', dir: -1 },
+      colunas: [{ chave: 'numero', rotulo: 'Ficha', tipo: 'num', nome: true, valor: (it) => it.ficha.numero, texto: (it) => Tela.numeroFicha(it.ficha.numero) }, { chave: 'talhao', rotulo: 'Talhão', valor: (it) => it.talhao },
+        { chave: 'safra', rotulo: 'Safra', valor: (it) => it.ficha.safra }, { chave: 'data', rotulo: 'Emitida', valor: (it) => it.ficha.data_emissao, texto: (it) => dataBr(it.ficha.data_emissao) },
+        { chave: 'prevista', rotulo: 'Prevista', valor: (it) => it.ficha.data_prevista, texto: (it) => dataBr(it.ficha.data_prevista) }, { chave: 'produtos', rotulo: 'Produtos', valor: (it) => it.produtos },
+        { chave: 'hectares', rotulo: 'Hectares', tipo: 'num', valor: (it) => it.hectares, texto: (it) => (it.hectares === null ? '' : num(it.hectares) + ' ha') }, { chave: 'situacao', rotulo: 'Situação', valor: (it) => it.ficha.situacao }],
+      filtros: [{ id: 'situacao', rotulo: 'Situação', opcoes: unicos((it) => it.ficha.situacao), teste: (it, v) => it.ficha.situacao === v },
+        { id: 'safra', rotulo: 'Safra', opcoes: unicos((it) => it.ficha.safra), teste: (it, v) => String(it.ficha.safra) === v },
+        { id: 'talhao', rotulo: 'Talhão', opcoes: unicos((it) => it.talhao), teste: (it, v) => it.talhao === v }] });
   }
 
   // ---------- Detalhe (D1, t21): so o retrato gravado ----------
@@ -185,7 +193,7 @@
     function addLinha(v) {
       const w = el('div', undefined, 'campo');
       const sp = el('select'); sp.appendChild(new Option('produto...', '')); produtos.forEach((p) => sp.appendChild(new Option(p.nome + ' (' + p.unidade_base + ')', p.id_produto)));
-      const dose = entrada(v && v.dose !== undefined ? num(v.dose) : '', 'text'); dose.inputMode = 'decimal'; dose.placeholder = 'dose por hectare';
+      const dose = entrada(v && v.dose !== undefined ? numC(v.dose) : '', 'text'); dose.inputMode = 'decimal'; dose.placeholder = 'dose por hectare';
       const su = el('select'); su.appendChild(new Option('unidade da dose...', '')); unidades.forEach((u) => su.appendChild(new Option(u.sigla, u.sigla)));
       if (v) { sp.value = v.id_produto || ''; su.value = v.unidade_dose || ''; }
       const rm = el('button', 'Tirar este produto', 'sec'); rm.type = 'button';
@@ -204,7 +212,7 @@
       const pt = T.safra_cultivos.find((p) => p.id_cultivo === selParte.value);
       return pt ? pt.hectares : a.hectares;
     };
-    const ajustarHa = () => { const l = limite(); ha.value = l === null ? '' : num(l); infoHa.textContent = l === null ? '' : 'No máximo ' + num(l) + ' ha.'; };
+    const ajustarHa = () => { const l = limite(); ha.value = l === null ? '' : numC(l); infoHa.textContent = l === null ? '' : 'No máximo ' + num(l) + ' ha.'; };
     selArea.onchange = () => {
       const s = T.safras.find((x) => x.id_area === selArea.value && x.situacao === 'Aberta');
       const partes = s ? T.safra_cultivos.filter((p) => p.id_safra === s.id_safra).sort((a, b) => a.ordem - b.ordem) : [];

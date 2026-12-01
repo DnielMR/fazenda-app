@@ -135,7 +135,7 @@
       for (const t of ['aplicacoes', 'aplicacao_areas', 'aplicacao_saidas', 'execucao_itens', 'mov_estoque', 'produtos']) T[t] = await ler(chamar, t);
       const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
       const r = R.resumoInicio(T, d.toISOString().slice(0, 10));
-      const num = (n) => String(Math.round(Number(n) * 1e6) / 1e6).replace('.', ',');
+      const num = (n) => Formato.num(n); // milhar com ponto (D-081)
       const dBR = (s) => String(s).slice(0, 10).split('-').reverse().join('/');
       const nf = (n) => String(n).padStart(4, '0');
       texto('nFichas', String(r.fichas.length)); texto('nAlertas', String(r.baixos.length));

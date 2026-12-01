@@ -1,5 +1,4 @@
 // Padrao de tela do app (Fase F, D-059). TODA tela nova (fases A-E) usa estas pecas, para o app inteiro se comportar igual:
-//   Tela.lista(...)       lista com busca (sem diferenca de acento ou maiuscula); mostra NOMES, nunca IDs (R2)
 //   Tela.formulario(...)  campos + Salvar/Cancelar -> confere os campos -> "Confira antes de gravar" -> grava -> mensagem
 //                          final dizendo o que gravou (R1). Erro aparece em portugues simples, no proprio formulario.
 //   Tela.gravar(...)      monta os comandos (regras.js) e chama appFazenda.executarComandos (copia de seguranca antes)
@@ -140,33 +139,6 @@
         box.appendChild(ok); box.appendChild(volta);
         alvo.appendChild(box); ok.focus();
       });
-    };
-
-    // Lista com busca. itens: [{titulo, detalhe, ...qualquer}]; aoEscolher(item). Mostra no maximo `limite` itens.
-    Tela.lista = function (o) {
-      const alvo = o.alvo; alvo.innerHTML = '';
-      const busca = el('input'); busca.type = 'search'; busca.placeholder = o.rotuloBusca || 'Buscar...'; busca.setAttribute('aria-label', busca.placeholder);
-      const info = el('p', '', 'sub'), ul = el('ul', undefined, 'lista');
-      const limite = o.limite || 200;
-      const desenhar = () => {
-        const q = semAcento(busca.value).trim().split(/\s+/).filter(Boolean);
-        const achados = o.itens.filter((it) => { const t = semAcento(it.titulo + ' ' + (it.detalhe || '')); return q.every((p) => t.indexOf(p) >= 0); });
-        ul.innerHTML = '';
-        achados.slice(0, limite).forEach((it) => {
-          const li = el('li'), b = botao(undefined, 'item');
-          b.appendChild(el('b', it.titulo)); if (it.detalhe) b.appendChild(el('span', it.detalhe));
-          b.onclick = () => o.aoEscolher(it);
-          li.appendChild(b); ul.appendChild(li);
-        });
-        info.textContent = !o.itens.length ? (o.vazio || 'Nada cadastrado ainda.')
-          : (!achados.length ? 'Nada encontrado para "' + busca.value.trim() + '".'
-            : achados.length + (achados.length === 1 ? ' encontrado' : ' encontrados') + (q.length ? ' de ' + o.itens.length : '') + (achados.length > limite ? ' (mostrando ' + limite + '; refine a busca)' : ''));
-      };
-      busca.oninput = desenhar;
-      if (o.itens.length) alvo.appendChild(busca);
-      alvo.appendChild(info); alvo.appendChild(ul);
-      desenhar();
-      return { redesenhar: desenhar };
     };
 
     // Formulario padrao. o = {
