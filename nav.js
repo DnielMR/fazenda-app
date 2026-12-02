@@ -130,7 +130,7 @@
   }
   async function inicioReal(chamar) {
     try {
-      const R = await import('./regras.js');
+      const R = await import('./regras.js'), C = await import('./custo.js');
       const T = {};
       for (const t of ['aplicacoes', 'aplicacao_areas', 'aplicacao_saidas', 'execucao_itens', 'mov_estoque', 'produtos']) T[t] = await ler(chamar, t);
       const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
@@ -138,6 +138,9 @@
       const num = (n) => Formato.num(n); // milhar com ponto (D-081)
       const dBR = (s) => String(s).slice(0, 10).split('-').reverse().join('/');
       const nf = (n) => String(n).padStart(4, '0');
+      const cu = C.resumoCusto(T), reais = (n) => Formato.moeda(n);
+      texto('kGasto', cu.temPreco ? reais(cu.gasto) : 'sem preço'); texto('kCompras', cu.temPreco ? reais(cu.entradas) : 'sem preço');
+      const av = $('custoAviso'); if (av) { av.hidden = !cu.semPreco && cu.temPreco; av.textContent = !cu.temPreco ? 'Ainda não há compra com preço. Lance uma nota fiscal em Galpão para ver o custo.' : cu.semPreco + ' movimento(s) sem preço: não entram na conta.'; }
       texto('nFichas', String(r.fichas.length)); texto('nAlertas', String(r.baixos.length));
       preencher('listaFichas', r.fichas.slice(0, 4).map((f) => linhaInicio('#/aplicar', 'Ficha ' + nf(f.numero) + ' - ' + (f.areas || 'sem área'),
         (f.situacao === 'Parcialmente executada' ? 'Faltam ' + num(f.faltam) + ' ha' : num(f.faltam) + ' ha') + ' · safra ' + f.safra + (f.data_prevista ? ' · prevista ' + dBR(f.data_prevista) : ''), f.vencida ? 'Vencida' : (f.situacao === 'Parcialmente executada' ? 'Parcial' : 'Emitida'), f.vencida)), 'Nenhuma ficha pendente de execução.');

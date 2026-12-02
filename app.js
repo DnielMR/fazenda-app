@@ -2,7 +2,7 @@
 // 1) login Google  2) banco SQLite local no aparelho
 // 3) sincronizacao automatica do banco com a pasta do app no Google Drive (0.0.25, D-082: sincronizar.js).
 (function () {
-  const VERSAO_APP = '0.0.27'; // mudar junto com index.html, config.js e sw.js
+  const VERSAO_APP = '0.0.28'; // mudar junto com index.html, config.js e sw.js
   const cfg = window.APP_CONFIG;
   const $ = (id) => document.getElementById(id);
 

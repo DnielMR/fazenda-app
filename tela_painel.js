@@ -8,17 +8,18 @@
   const $ = (id) => document.getElementById(id);
   const el = (tag, txt, cls) => Tela.el(tag, txt, cls);
   const num = (n) => Formato.num(n); // milhar com ponto (D-081)
+  const reais = (n) => Formato.moeda(n);
   const dataBr = (t) => { const m = String(t || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[3] + '/' + m[2] + '/' + m[1] : ''; };
   const ordNome = (a, b) => String(a).localeCompare(String(b), 'pt-BR', { numeric: true });
-  const TABELAS = ['execucao_itens', 'aplicacoes', 'aplicacao_areas', 'mov_estoque', 'areas'];
-  let regras = null, T = {};
+  const TABELAS = ['execucao_itens', 'aplicacoes', 'aplicacao_areas', 'mov_estoque', 'areas', 'produtos'];
+  let regras = null, custo = null, T = {};
   let fHist = { safra: '', id_area: '', id_produto: '', de: '', ate: '' }, fPainel = { safra: '', id_produto: '' };
 
   async function lerTudo(tabela) {
     const r = await raiz.appFazenda.chamar('ler', { tabela, limite: 1000000 });
     return r.linhas.map((l) => Object.fromEntries(r.colunas.map((c, i) => [c, l[i]])));
   }
-  async function recarregar() { regras = regras || await import('./regras.js'); for (const t of TABELAS) T[t] = await lerTudo(t); }
+  async function recarregar() { regras = regras || await import('./regras.js'); custo = custo || await import('./custo.js'); for (const t of TABELAS) T[t] = await lerTudo(t); }
   function select(rotulo, opcoes, valor, aoMudar, pai) {
     pai.appendChild(el('label', rotulo));
     const s = el('select'); s.setAttribute('aria-label', rotulo);
@@ -74,6 +75,20 @@
       , (i) => linhas[i].estornadas > 0));
   }
 
+  // Preco medio e gasto por produto (custo.js). Sem preco: avisa e nao inventa valor.
+  function custoProdutos(alvo, cu, idProduto) {
+    const prods = cu.produtos.filter((x) => !idProduto || x.id_produto === idProduto);
+    const sem = prods.reduce((t, x) => t + x.semPreco.n, 0) + prods.reduce((t, x) => t + x.consumido.semPreco, 0);
+    if (sem) Tela.mensagem(alvo, 'info', ['Atenção: ' + sem + ' movimento(s) sem preço (entrada manual ou produto sem nota fiscal). Eles não entram no preço médio nem no gasto; nenhum valor foi inventado.']);
+    const sec = el('section', undefined, 'cartao'); sec.appendChild(el('h2', 'Preço médio e gasto por produto')); const zona = el('div'); sec.appendChild(zona); alvo.appendChild(sec);
+    Tela.tabela({ alvo: zona, itens: prods, rotuloBusca: 'Buscar produto...', vazio: 'Ainda não há movimento de estoque.', aoEscolher: () => {}, ordemInicial: { chave: 'nome', dir: 1 },
+      colunas: [{ chave: 'nome', rotulo: 'Produto', valor: (x) => x.nome },
+        { chave: 'preco', rotulo: 'Preço médio', tipo: 'num', valor: (x) => x.precoMedio, texto: (x) => (x.precoMedio === null ? 'sem preço' : reais(x.precoMedio) + ' / ' + x.unidade) },
+        { chave: 'comp', rotulo: 'Comprado (notas)', tipo: 'num', valor: (x) => x.entradas.valor, texto: (x) => (x.entradas.n ? reais(x.entradas.valor) + ' (' + num(x.entradas.quantidade) + ' ' + x.unidade + ')' : 'sem preço') },
+        { chave: 'cons', rotulo: 'Consumido', tipo: 'num', valor: (x) => x.consumido.valor, texto: (x) => num(x.consumido.quantidade) + ' ' + x.unidade + (x.consumido.valor === null ? (x.consumido.quantidade ? ' (sem preço)' : '') : ' = ' + reais(x.consumido.valor)) },
+        { chave: 'sem', rotulo: 'Sem preço', tipo: 'num', valor: (x) => x.semPreco.n, texto: (x) => (x.semPreco.n ? x.semPreco.n + ' entrada(s)' : '') }] });
+  }
+
   // ======================= PAINEL safra x produto =======================
   function painel(alvo) {
     alvo.innerHTML = '';
@@ -88,10 +103,13 @@
     const k = el('div', undefined, 'grade3 kpis');
     kpi(k, 'SAFRAS NO PAINEL', String(new Set(p.linhas.map((l) => l.safra)).size));
     kpi(k, 'PRODUTOS APLICADOS', String(new Set(p.linhas.map((l) => l.id_produto)).size));
-    const temCusto = p.linhas.some((l) => l.custo !== null);
-    kpi(k, 'CUSTO', temCusto ? num(p.linhas.reduce((t, l) => t + (l.custo || 0), 0)) : 'sem preço', temCusto ? '' : 'o produto ainda não tem preço cadastrado');
+    const cu = custo.custoEstoque(T), cuSafra = new Map(cu.safras.map((s) => [s.safra + '|' + s.id_produto, s]));
+    const dosLinhas = p.linhas.map((l) => cuSafra.get(l.safra + '|' + l.id_produto)).filter(Boolean);
+    const temCusto = dosLinhas.some((s) => s.valor !== null);
+    kpi(k, 'GASTO (PREÇO MÉDIO DAS NOTAS)', temCusto ? reais(dosLinhas.reduce((t, s) => t + (s.valor || 0), 0)) : 'sem preço', temCusto ? 'consumo ao preço médio ponderado' : 'nenhum produto aplicado tem preço de nota');
     alvo.appendChild(k);
     if (p.estornadas) Tela.mensagem(alvo, 'info', ['Atenção: ' + p.estornadas + ' execução(ões) tiveram o estoque estornado. Elas continuam somadas aqui, porque a aplicação aconteceu no campo.']);
+    custoProdutos(alvo, cu, fPainel.id_produto);
     if (!p.linhas.length) { alvo.appendChild(el('p', base.linhas.length ? 'Nada neste filtro.' : 'Ainda não há aplicação executada.', 'sub')); return; }
     // grafico simples (barras de HTML/CSS): quantidade aplicada por safra x produto; a escala vale por unidade (L com L, kg com kg)
     const maxPorUn = {}; p.linhas.forEach((l) => { maxPorUn[l.unidade] = Math.max(maxPorUn[l.unidade] || 0, l.quantidade); });
@@ -105,9 +123,15 @@
       linha.appendChild(trilho); linha.appendChild(el('b', num(l.quantidade) + ' ' + l.unidade)); g.appendChild(linha);
     });
     alvo.appendChild(g);
-    const cab = ['Safra', 'Produto', 'Fichas', 'Hectares', 'Recomendada', 'Aplicada'].concat(temCusto ? ['Custo'] : []);
-    alvo.appendChild(tabela(cab, p.linhas.map((l) => [l.safra, l.produto_nome, String(l.fichas), num(l.hectares) + ' ha', num(l.recomendada) + ' ' + l.unidade, num(l.quantidade) + ' ' + l.unidade + (l.estornadas ? ' (estoque estornado)' : '')].concat(temCusto ? [l.custo === null ? '' : num(l.custo)] : [])), (i) => p.linhas[i].estornadas > 0));
-    alvo.appendChild(el('p', 'Hectares = soma dos hectares de cada aplicação (2 aplicações na mesma área contam 2 vezes).', 'sub'));
+    const sec = el('section', undefined, 'cartao'); sec.appendChild(el('h2', 'Gasto por safra e produto')); const zona = el('div'); sec.appendChild(zona); alvo.appendChild(sec);
+    const itens = p.linhas.map((l) => ({ l, c: cuSafra.get(l.safra + '|' + l.id_produto) || null }));
+    Tela.tabela({ alvo: zona, itens, rotuloBusca: 'Buscar safra ou produto...', aoEscolher: () => {}, ordemInicial: { chave: 'safra', dir: -1 },
+      colunas: [{ chave: 'safra', rotulo: 'Safra', valor: (it) => it.l.safra }, { chave: 'produto', rotulo: 'Produto', valor: (it) => it.l.produto_nome },
+        { chave: 'fichas', rotulo: 'Fichas', tipo: 'num', valor: (it) => it.l.fichas }, { chave: 'ha', rotulo: 'Hectares', tipo: 'num', valor: (it) => it.l.hectares, texto: (it) => num(it.l.hectares) + ' ha' },
+        { chave: 'rec', rotulo: 'Recomendada', tipo: 'num', valor: (it) => it.l.recomendada, texto: (it) => num(it.l.recomendada) + ' ' + it.l.unidade },
+        { chave: 'qtd', rotulo: 'Aplicada', tipo: 'num', valor: (it) => it.l.quantidade, texto: (it) => num(it.l.quantidade) + ' ' + it.l.unidade + (it.l.estornadas ? ' (estoque estornado)' : '') },
+        { chave: 'gasto', rotulo: 'Gasto', tipo: 'num', valor: (it) => (it.c && it.c.valor !== null ? it.c.valor : null), texto: (it) => (it.c && it.c.valor !== null ? reais(it.c.valor) : 'sem preço') }] });
+    alvo.appendChild(el('p', 'Hectares: cada área conta uma vez por safra e produto, mesmo que tenha recebido o produto em mais de uma ficha. Gasto = quantidade tirada do estoque x preço médio das notas; execução com estoque estornado não entra no gasto.', 'sub'));
   }
 
   const carregarHistorico = () => abrir($('telaAplicacoes'), historico);

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR" data-versao="0.0.27">
+<html lang="pt-BR" data-versao="0.0.28">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -60,6 +60,13 @@
     <section class="cartao"><div class="c-cab"><span class="c-ic verde"><svg class="ico" aria-hidden="true"><use href="#i-safra"/></svg></span><h2>Safras abertas</h2><span class="contador" id="nSafras">0</span></div><div id="listaSafras" class="linhas"><div class="c-vazio">Nenhuma safra aberta.</div></div><a class="btn-claro" href="#/safras">Gerenciar Safras <svg class="ico mini" aria-hidden="true"><use href="#i-seta"/></svg></a></section>
   </div>
   <section class="cartao"><div class="c-cab"><span class="c-ic cinza"><svg class="ico" aria-hidden="true"><use href="#i-historico"/></svg></span><h2>Últimas execuções</h2></div><div id="listaExecucoes" class="linhas"><div class="c-vazio">Ainda não há execuções registradas.</div></div><a class="btn-claro" href="#/aplicacoes">Ver histórico de aplicações <svg class="ico mini" aria-hidden="true"><use href="#i-seta"/></svg></a></section>
+  <section class="cartao"><div class="c-cab"><span class="c-ic verde"><svg class="ico" aria-hidden="true"><use href="#i-caixa"/></svg></span><div><h2>Quanto gastei</h2><p class="sub" style="margin:0" id="custoSub">Pelo preço das notas fiscais</p></div></div>
+    <div class="faixa-num">
+      <a class="num-cel" href="#/painel"><b id="kGasto">-</b><span>Consumido</span></a>
+      <a class="num-cel" href="#/galpao"><b id="kCompras">-</b><span>Comprado (notas)</span></a>
+    </div>
+    <p class="sub" id="custoAviso" hidden></p>
+  </section>
   <section class="cartao"><div class="c-cab"><span class="c-ic cinza"><svg class="ico" aria-hidden="true"><use href="#i-talhao"/></svg></span><div><h2>Cadastros</h2><p class="sub" style="margin:0">Seus talhões, produtos e medidas</p></div></div>
     <div class="faixa-num">
       <a class="num-cel" href="#/talhoes"><b id="nTalhoes">-</b><span>Talhões</span></a>

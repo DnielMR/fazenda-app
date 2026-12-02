@@ -22,7 +22,13 @@
     if (vazio(n)) return '';
     return String(Math.round(Number(n) * 1e6) / 1e6).replace('.', ',');
   }
-  const Formato = { num, ha, campo };
+  // Dinheiro: sempre 2 casas, milhar com ponto (R$ 1.234,50)
+  function moeda(n) {
+    if (vazio(n)) return '';
+    const x = Math.round(Number(n) * 100) / 100, p = Math.abs(x).toFixed(2).split('.');
+    return (x < 0 ? '-' : '') + 'R$ ' + p[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ',' + p[1];
+  }
+  const Formato = { num, ha, campo, moeda };
   raiz.Formato = Formato;
   if (typeof module !== 'undefined' && module.exports) module.exports = Formato;
 })(typeof window !== 'undefined' ? window : globalThis);

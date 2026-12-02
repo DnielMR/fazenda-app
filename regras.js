@@ -1873,12 +1873,14 @@ export function painelSafraProduto(T, f, precos) {
   for (const l of todas) {
     if ((f.safra && l.safra !== f.safra) || (f.id_produto && l.id_produto !== f.id_produto)) continue;
     const k = l.safra + '|' + l.id_produto + '|' + l.unidade;
-    if (!grupos.has(k)) grupos.set(k, { safra: l.safra, id_produto: l.id_produto, produto_nome: l.produto_nome, unidade: l.unidade, quantidade: 0, recomendada: 0, hectares: 0, fichas: new Set(), estornadas: 0 });
+    if (!grupos.has(k)) grupos.set(k, { safra: l.safra, id_produto: l.id_produto, produto_nome: l.produto_nome, unidade: l.unidade, quantidade: 0, recomendada: 0, hectares: 0, fichas: new Set(), estornadas: 0, areas: new Map() });
     const g = grupos.get(k);
     g.quantidade = redondo(g.quantidade + l.quantidade_efetiva); g.recomendada = redondo(g.recomendada + l.quantidade_recomendada);
-    g.hectares = redondo(g.hectares + l.hectares_tratados); g.fichas.add(l.id_aplicacao); g.estornadas += l.estornadas;
+    // hectares: cada area (e parte) conta UMA vez por safra x produto, mesmo com 2 fichas/etapas na mesma area (N3, item 8): vale o maior tratado
+    const ka = l.id_area + '|' + (l.parte || ''); g.areas.set(ka, Math.max(g.areas.get(ka) || 0, l.hectares_tratados));
+    g.fichas.add(l.id_aplicacao); g.estornadas += l.estornadas;
   }
-  const linhas = [...grupos.values()].map((g) => { const p = precos && precos[g.id_produto]; return { safra: g.safra, id_produto: g.id_produto, produto_nome: g.produto_nome, unidade: g.unidade, quantidade: g.quantidade, recomendada: g.recomendada,
+  const linhas = [...grupos.values()].map((g) => { g.hectares = redondo([...g.areas.values()].reduce((t, h) => t + h, 0)); const p = precos && precos[g.id_produto]; return { safra: g.safra, id_produto: g.id_produto, produto_nome: g.produto_nome, unidade: g.unidade, quantidade: g.quantidade, recomendada: g.recomendada,
     hectares: g.hectares, fichas: g.fichas.size, estornadas: g.estornadas, custo: p === undefined || p === null ? null : redondo(g.quantidade * Number(p)) }; })
     .sort((a, b) => b.safra.localeCompare(a.safra) || String(a.produto_nome).localeCompare(String(b.produto_nome), 'pt-BR'));
   return { linhas, safras: [...new Set(todas.map((l) => l.safra))].sort().reverse(), produtos: [...new Map(todas.map((l) => [l.id_produto, l.produto_nome])).entries()].map(([id, nome]) => ({ id_produto: id, nome })).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')),
